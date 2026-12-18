@@ -64,6 +64,15 @@ class ObdElmClient(
         )
     }
 
+    fun resetFuelUsed() {
+        tripFuelLiters = 0.0
+        _state.value = _state.value.copy(
+            tripFuelLiters = 0.0,
+            tripAvgL100km = null,
+            tripAvgKmPerL = null
+        )
+    }
+
     fun resetTripAndPeaks() {
         peakRpm = 0
         minRpm = Int.MAX_VALUE

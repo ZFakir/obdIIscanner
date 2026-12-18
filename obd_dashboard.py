@@ -111,6 +111,8 @@ class TelemetryHub:
         self._lock = threading.Lock()
         self._subscribers: set[queue.Queue[str]] = set()
         self.calibration: dict[str, Any] = load_calibration()
+        self.trip_fuel_ml: float = 0.0
+        self._last_fuel_ts: float | None = None
         self.latest: dict[str, Any] = {
             "connected": False,
             "mode": None,
@@ -127,6 +129,7 @@ class TelemetryHub:
             "throttle_pct": None,
             "fuel_lh": None,
             "fuel_ml_s": None,
+            "trip_fuel_ml": 0.0,
             "speed_kmh": 0.0,
             "latency_ms": 0,
             "kwp_bytes": [],
@@ -172,25 +175,47 @@ class TelemetryHub:
         with self._lock:
             self._subscribers.discard(q)
 
+    def reset_fuel(self) -> float:
+        with self._lock:
+            self.trip_fuel_ml = 0.0
+            self._last_fuel_ts = time.monotonic()
+            self.latest["trip_fuel_ml"] = 0.0
+            self.latest["ts"] = time.time()
+            encoded = json.dumps(self.latest)
+            self._broadcast_locked(encoded)
+        return 0.0
+
+    def _broadcast_locked(self, encoded: str) -> None:
+        dead: list[queue.Queue[str]] = []
+        for q in self._subscribers:
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                q.put_nowait(encoded)
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            self._subscribers.discard(q)
+
     def publish(self, payload: dict[str, Any]) -> None:
         payload["ts"] = time.time()
         payload["calibration"] = self.get_calibration()
-        encoded = json.dumps(payload)
+        now_mono = time.monotonic()
         with self._lock:
+            if payload.get("connected") and payload.get("fuel_ml_s") is not None:
+                if self._last_fuel_ts is not None:
+                    dt = min(1.0, max(0.0, now_mono - self._last_fuel_ts))
+                    self.trip_fuel_ml += float(payload["fuel_ml_s"]) * dt
+                self._last_fuel_ts = now_mono
+            elif not payload.get("connected"):
+                self._last_fuel_ts = None
+            payload["trip_fuel_ml"] = round(self.trip_fuel_ml, 2)
+            encoded = json.dumps(payload)
             self.latest = dict(payload)
-            dead: list[queue.Queue[str]] = []
-            for q in self._subscribers:
-                try:
-                    if q.full():
-                        try:
-                            q.get_nowait()
-                        except queue.Empty:
-                            pass
-                    q.put_nowait(encoded)
-                except Exception:
-                    dead.append(q)
-            for q in dead:
-                self._subscribers.discard(q)
+            self._broadcast_locked(encoded)
 
 
 def _parse_voltage(raw: str) -> float | None:
@@ -640,6 +665,11 @@ def make_handler(hub: TelemetryHub):
                     self._send_json(updated)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if self.path == "/api/reset_fuel":
+                hub.reset_fuel()
+                self._send_json({"trip_fuel_ml": 0.0})
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")

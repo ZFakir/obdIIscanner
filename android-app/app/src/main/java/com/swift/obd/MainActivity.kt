@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
                     onConnectDevice = { dev -> connectToPairedAddress(dev.address) },
                     onStartDemo = { obdClient.startDemo() },
                     onDisconnect = { obdClient.disconnect() },
+                    onResetFuel = { obdClient.resetFuelUsed() },
                     onResetTrip = { obdClient.resetTripAndPeaks() },
                     onUpdateCalibration = { cal ->
                         saveCalibration(cal)

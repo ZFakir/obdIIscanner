@@ -527,8 +527,14 @@
           <canvas id="sparkCanvas"></canvas>
         </div>
 
-        <div class="telltale" style="color: var(--green-dim); font-size: 11px;">
-          <span id="minMaxText">MIN -- · AVG --</span>
+        <div class="telltale-group" style="gap: 8px;">
+          <div class="telltale" style="color: var(--amber); font-size: 12px;">
+            <span id="tripFuelVal">Σ0.0mL</span>
+          </div>
+          <button class="hw-btn amber" id="resetFuelBtn" type="button" title="Reset cumulative fuel used">↺ mL</button>
+          <div class="telltale" style="color: var(--green-dim); font-size: 11px;">
+            <span id="minMaxText">MIN -- · AVG --</span>
+          </div>
         </div>
       </footer>
     </main>
@@ -611,6 +617,8 @@
         voltVal: $("voltVal"),
         dtcTell: $("dtcTell"),
         dtcVal: $("dtcVal"),
+        tripFuelVal: $("tripFuelVal"),
+        resetFuelBtn: $("resetFuelBtn"),
         minMaxText: $("minMaxText"),
         peakSvgVal: $("peakSvgVal"),
         sparkCanvas: $("sparkCanvas"),
@@ -877,6 +885,10 @@
           els.fuelVal.textContent = fuelMlS.toFixed(2);
           updateVerticalBar(fuelBarEls, fuelMlS / 3.9, "#7eff55", "#ffae00", "#ff3319");
         }
+        if (d.trip_fuel_ml != null) {
+          const ml = Number(d.trip_fuel_ml);
+          els.tripFuelVal.textContent = ml < 100 ? `Σ${ml.toFixed(1)}mL` : `Σ${Math.round(ml)}mL`;
+        }
         if (d.throttle_pct != null) {
           targetTps = Number(d.throttle_pct);
           const ti = Math.round(targetTps);
@@ -1074,6 +1086,11 @@
       els.resetPeakBtn.addEventListener("click", () => {
         minRpm = Infinity; peakRpm = 0;
         els.peakSvgVal.textContent = "▲----";
+      });
+
+      els.resetFuelBtn.addEventListener("click", async () => {
+        els.tripFuelVal.textContent = "Σ0.0mL";
+        try { await fetch("/api/reset_fuel", { method: "POST" }); } catch (_) {}
       });
 
       els.presetSelect.addEventListener("change", () => {

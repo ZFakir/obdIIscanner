@@ -103,6 +103,7 @@ fun DashboardScreen(
     onConnectDevice: (PairedBtDevice) -> Unit,
     onStartDemo: () -> Unit,
     onDisconnect: () -> Unit,
+    onResetFuel: () -> Unit,
     onResetTrip: () -> Unit,
     onUpdateCalibration: (RpmCalibration) -> Unit
 ) {
@@ -161,6 +162,7 @@ fun DashboardScreen(
                         state = state,
                         preferKmPerL = preferKmPerL,
                         onToggleEconomyUnit = onToggleEconomyUnit,
+                        onResetFuel = onResetFuel,
                         onResetTrip = onResetTrip
                     )
                 } else {
@@ -168,6 +170,7 @@ fun DashboardScreen(
                         state = state,
                         preferKmPerL = preferKmPerL,
                         onToggleEconomyUnit = onToggleEconomyUnit,
+                        onResetFuel = onResetFuel,
                         onResetTrip = onResetTrip
                     )
                 }
@@ -320,6 +323,7 @@ private fun PortraitBinnacle(
     state: TelemetryState,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
+    onResetFuel: () -> Unit,
     onResetTrip: () -> Unit
 ) {
     Column(
@@ -370,6 +374,7 @@ private fun PortraitBinnacle(
             state = state,
             preferKmPerL = preferKmPerL,
             onToggleEconomyUnit = onToggleEconomyUnit,
+            onResetFuel = onResetFuel,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp, bottom = 2.dp)
@@ -382,6 +387,7 @@ private fun LandscapeBinnacle(
     state: TelemetryState,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
+    onResetFuel: () -> Unit,
     onResetTrip: () -> Unit
 ) {
     Column(
@@ -435,6 +441,7 @@ private fun LandscapeBinnacle(
             state = state,
             preferKmPerL = preferKmPerL,
             onToggleEconomyUnit = onToggleEconomyUnit,
+            onResetFuel = onResetFuel,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 5.dp, bottom = 1.dp)
@@ -957,6 +964,7 @@ private fun AnnunciatorFooterStrip(
     state: TelemetryState,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
+    onResetFuel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val voltColor = when {
@@ -1011,43 +1019,69 @@ private fun AnnunciatorFooterStrip(
             )
         }
 
-        // Compact LCD Trip Computer: distance · fuel used · average economy
+        // Compact LCD Trip Computer: distance · cumulative fuel (mL) + 1-tap reset · avg economy
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .clip(ChamferSmall)
-                .background(Color(0xFF0C120C))
-                .border(1.dp, LcdHairline, ChamferSmall)
-                .clickable { onToggleEconomyUnit() }
-                .padding(horizontal = 7.dp, vertical = 3.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = "%.1fkm".format(state.tripDistanceKm),
-                color = PhosphorSoft,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            val tripFuelStr = if (state.tripFuelLiters < 1.0) {
-                "${(state.tripFuelLiters * 1000.0).roundToInt()}mL"
+            val fuelMl = state.tripFuelMl
+            val tripFuelStr = if (fuelMl < 100.0) {
+                "Σ%.1fmL".format(fuelMl)
             } else {
-                "%.2fL".format(state.tripFuelLiters)
+                "Σ${fuelMl.roundToInt()}mL"
             }
-            Text(
-                text = tripFuelStr,
-                color = FrenchAmber,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            Text(
-                text = avgStr,
-                color = PhosphorGreen,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(ChamferSmall)
+                    .background(Color(0xFF0C120C))
+                    .border(1.dp, LcdHairline, ChamferSmall)
+                    .clickable { onToggleEconomyUnit() }
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "%.1fkm".format(state.tripDistanceKm),
+                    color = PhosphorSoft,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = tripFuelStr,
+                    color = FrenchAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = avgStr,
+                    color = PhosphorGreen,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            // Dedicated 1-tap cumulative fuel mL reset button
+            Box(
+                modifier = Modifier
+                    .clip(ChamferSmall)
+                    .background(Color(0xFF141108))
+                    .border(1.dp, AmberDim, ChamferSmall)
+                    .clickable { onResetFuel() }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "↺",
+                    color = FrenchAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
     }
 }
