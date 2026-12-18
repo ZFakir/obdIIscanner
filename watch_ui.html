@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="color-scheme" content="dark">
+  <title>T500 Watch — Swift 1.2 RPM</title>
+  <style>
+    @layer base, watch;
+
+    :root {
+      color-scheme: dark;
+      --bg-outer: #05070b;
+      --bg-face: #000000;
+      --text-primary: #ffffff;
+      --text-muted: #94a3b8;
+      --accent-cyan: #22d3ee;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-red: #ef4444;
+      --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    }
+
+    @layer base {
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg-outer);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        min-block-size: 100dvh;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+      }
+    }
+
+    @layer watch {
+      .watch-stage {
+        display: grid;
+        place-items: center;
+        gap: 14px;
+      }
+
+      /* Native T500 240x240 display bezel on larger screens, full-bleed on <= 320px watch screens */
+      .t500-face {
+        position: relative;
+        inline-size: 240px;
+        block-size: 240px;
+        background: var(--bg-face);
+        border-radius: 38px;
+        border: 3px solid #262e3d;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+        transition: background-color 140ms ease;
+      }
+
+      @media (max-width: 320px) {
+        .t500-face {
+          inline-size: 100vw;
+          block-size: 100dvh;
+          border-radius: 0;
+          border: none;
+          box-shadow: none;
+        }
+        .desktop-hint {
+          display: none;
+        }
+      }
+
+      .t500-face[data-zone="shift"] {
+        background: #231703;
+      }
+
+      .t500-face[data-zone="redline"] {
+        background: #330709;
+      }
+
+      .ring-svg {
+        position: absolute;
+        inset: 0;
+        inline-size: 100%;
+        block-size: 100%;
+      }
+
+      .face-content {
+        position: relative;
+        z-index: 2;
+        inline-size: 100%;
+        block-size: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 16px 16px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+
+      .top-strip {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        color: var(--text-muted);
+        text-transform: uppercase;
+      }
+
+      .dot {
+        inline-size: 7px;
+        block-size: 7px;
+        border-radius: 50%;
+        background: var(--accent-amber);
+      }
+
+      .dot[data-live="true"] {
+        background: var(--accent-emerald);
+        box-shadow: 0 0 8px var(--accent-emerald);
+      }
+
+      .rpm-center {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+      }
+
+      .rpm-big {
+        font-size: 3.35rem;
+        font-weight: 900;
+        line-height: 0.95;
+        letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .t500-face[data-zone="idle"] .rpm-big { color: var(--accent-emerald); }
+      .t500-face[data-zone="normal"] .rpm-big { color: var(--accent-cyan); }
+      .t500-face[data-zone="shift"] .rpm-big { color: var(--accent-amber); }
+      .t500-face[data-zone="redline"] .rpm-big { color: var(--accent-red); }
+
+      .rpm-sub {
+        font-size: 0.7rem;
+        font-weight: 800;
+        letter-spacing: 0.2em;
+        color: var(--text-muted);
+      }
+
+      .bottom-strip {
+        inline-size: 100%;
+        display: flex;
+        justify-content: space-around;
+        font-family: var(--font-mono);
+        font-size: 0.72rem;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+
+      .desktop-hint {
+        font-size: 0.78rem;
+        color: var(--text-muted);
+        text-align: center;
+        max-inline-size: 340px;
+      }
+
+      .desktop-hint a {
+        color: var(--accent-cyan);
+        text-decoration: none;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .t500-face { transition: none; }
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="watch-stage">
+    <main class="t500-face" id="watchFace" data-zone="normal" aria-label="T500 240x240 Swift 1.2 RPM Display">
+      <svg class="ring-svg" viewBox="0 0 240 240">
+        <path id="wTrack" fill="none" stroke="#1e293b" stroke-width="11" stroke-linecap="round" />
+        <path id="wRedline" fill="none" stroke="rgba(239, 68, 68, 0.45)" stroke-width="11" />
+        <path id="wValue" fill="none" stroke="#22d3ee" stroke-width="11" stroke-linecap="round" />
+      </svg>
+
+      <div class="face-content">
+        <div class="top-strip">
+          <span class="dot" id="liveDot" data-live="false"></span>
+          <span>SWIFT 1.2</span>
+        </div>
+
+        <div class="rpm-center">
+          <div class="rpm-big" id="wRpm">0</div>
+          <div class="rpm-sub" id="wZone">RPM</div>
+        </div>
+
+        <div class="bottom-strip">
+          <span id="wVolt">--V</span>
+          <span id="wTemp">--°C</span>
+          <span id="wDtc">DTC:--</span>
+        </div>
+      </div>
+    </main>
+
+    <p class="desktop-hint">
+      Native <strong>240×240</strong> T500 Smartwatch Layout • 2022 Swift 1.2 (0–8000 RPM, Redline 6000)<br>
+      <a href="/">← Back to Full Desktop Dashboard</a>
+    </p>
+  </div>
+
+  <script>
+    (() => {
+      const MAX_RPM = 8000;
+      const IDLE_MIN = 650, IDLE_MAX = 800;
+      const SHIFT_RPM = 5200, REDLINE_RPM = 6000;
+      const START = -130, END = 130;
+      const CX = 120, CY = 120, R = 104;
+
+      const face = document.getElementById("watchFace");
+      const wTrack = document.getElementById("wTrack");
+      const wRedline = document.getElementById("wRedline");
+      const wValue = document.getElementById("wValue");
+      const liveDot = document.getElementById("liveDot");
+      const wRpm = document.getElementById("wRpm");
+      const wZone = document.getElementById("wZone");
+      const wVolt = document.getElementById("wVolt");
+      const wTemp = document.getElementById("wTemp");
+      const wDtc = document.getElementById("wDtc");
+
+      function polar(deg) {
+        const rad = ((deg - 90) * Math.PI) / 180;
+        return [CX + R * Math.cos(rad), CY + R * Math.sin(rad)];
+      }
+      function arc(a1, a2) {
+        const [x1, y1] = polar(a1);
+        const [x2, y2] = polar(a2);
+        return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${R} ${R} 0 ${a2 - a1 > 180 ? 1 : 0} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      }
+      function rpmDeg(rpm) {
+        return START + (Math.max(0, Math.min(MAX_RPM, rpm)) / MAX_RPM) * (END - START);
+      }
+
+      wTrack.setAttribute("d", arc(START, END));
+      wRedline.setAttribute("d", arc(rpmDeg(REDLINE_RPM), END));
+      wValue.setAttribute("d", arc(START, START + 1));
+
+      let disp = 0, target = 0;
+
+      function loop() {
+        disp += (target - disp) * 0.3;
+        const shown = Math.round(disp);
+        wRpm.textContent = String(shown);
+
+        let zone = "normal", stroke = "#22d3ee", sub = "RPM";
+        if (shown >= REDLINE_RPM) {
+          zone = "redline"; stroke = "#ef4444"; sub = "REDLINE!";
+        } else if (shown >= SHIFT_RPM) {
+          zone = "shift"; stroke = "#f59e0b"; sub = "SHIFT";
+        } else if (shown >= IDLE_MIN && shown <= IDLE_MAX) {
+          zone = "idle"; stroke = "#10b981"; sub = "IDLE";
+        }
+        face.setAttribute("data-zone", zone);
+        wZone.textContent = sub;
+        wValue.setAttribute("stroke", stroke);
+        wValue.setAttribute("d", arc(START, Math.max(START + 1, rpmDeg(disp))));
+        requestAnimationFrame(loop);
+      }
+
+      const es = new EventSource("/events");
+      es.onmessage = (ev) => {
+        const d = JSON.parse(ev.data);
+        liveDot.setAttribute("data-live", d.connected ? "true" : "false");
+        if (d.connected && d.rpm !== null && d.rpm !== undefined) {
+          target = Number(d.rpm) || 0;
+        }
+        if (d.voltage !== null && d.voltage !== undefined) {
+          wVolt.textContent = `${Number(d.voltage).toFixed(1)}V`;
+        }
+        if (d.coolant_c !== null && d.coolant_c !== undefined) {
+          wTemp.textContent = `${d.coolant_c}°C`;
+        }
+        if (d.dtc_count !== null && d.dtc_count !== undefined) {
+          wDtc.textContent = d.dtc_count === 0 ? "OK" : `DTC:${d.dtc_count}`;
+        }
+      };
+      es.onerror = () => liveDot.setAttribute("data-live", "false");
+
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>

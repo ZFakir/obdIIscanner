@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Local diagnostic captures & runtime calibration (may contain vehicle VIN)
+obd_output.json
+swift_calibration.json
+
+# Built Android artifacts & local SDK paths
+*.apk
+*.aab
+android-app/local.properties
+android-app/.gradle/
+android-app/.idea/
+android-app/build/
+android-app/app/build/
+android-app/captures/
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+*.log

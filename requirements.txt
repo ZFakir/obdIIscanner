@@ -1,0 +1,4 @@
+pyserial>=3.5
+obd>=0.7.3
+# Optional: only needed for direct BLE mode in t500_bridge.py (--scan-ble / --ble)
+# bleak>=0.22.0
