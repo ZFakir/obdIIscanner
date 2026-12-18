@@ -75,4 +75,8 @@ data class TelemetryState(
     val latencyMs: Int = 0,
     val kwpBytes: List<Int> = emptyList(),
     val calibration: RpmCalibration = RpmCalibration()
-)
+) {
+    /** Instantaneous fuel burn rate in mL/s (1 L/h = 1000 mL / 3600 s = 1/3.6 mL/s). */
+    val fuelConsumptionMlPerSec: Double?
+        get() = fuelConsumptionLh?.let { it / 3.6 }
+}

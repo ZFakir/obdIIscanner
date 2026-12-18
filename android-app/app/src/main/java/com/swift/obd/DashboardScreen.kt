@@ -853,8 +853,8 @@ private fun FuelWing(
         state.fuelEconomyL100km?.let { "%.1f".format(it) } ?: "--.-"
     }
     val econUnit = if (preferKmPerL) "km/L" else "L/100"
-    val fuelLh = state.fuelConsumptionLh
-    val fuelFill = fuelLh?.let { (it / 14.0).toFloat().coerceIn(0f, 1f) } ?: 0f
+    val fuelMlPerSec = state.fuelConsumptionMlPerSec
+    val fuelFill = fuelMlPerSec?.let { (it / 3.9).toFloat().coerceIn(0f, 1f) } ?: 0f
     val tpsVal = state.throttlePct?.roundToInt()
 
     Column(
@@ -895,20 +895,20 @@ private fun FuelWing(
                     FuelPumpIsoIcon(color = PhosphorGreen, modifier = Modifier.size(16.dp))
                 }
 
-                // Instantaneous burn rate L/h
+                // Instantaneous burn rate in mL/s
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = fuelLh?.let { "%.1f".format(it) } ?: "-.-",
+                        text = fuelMlPerSec?.let { "%.2f".format(it) } ?: "-.--",
                         color = FrenchAmber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        text = "L/h",
+                        text = "mL/s",
                         color = AmberDim,
                         fontSize = 8.sp,
                         fontFamily = FontFamily.Monospace
@@ -1029,8 +1029,13 @@ private fun AnnunciatorFooterStrip(
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
+            val tripFuelStr = if (state.tripFuelLiters < 1.0) {
+                "${(state.tripFuelLiters * 1000.0).roundToInt()}mL"
+            } else {
+                "%.2fL".format(state.tripFuelLiters)
+            }
             Text(
-                text = "%.1fL".format(state.tripFuelLiters),
+                text = tripFuelStr,
                 color = FrenchAmber,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
