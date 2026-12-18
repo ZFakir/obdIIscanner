@@ -531,7 +531,10 @@
           <div class="telltale" style="color: var(--amber); font-size: 12px;">
             <span id="tripFuelVal">Σ0.0mL</span>
           </div>
-          <button class="hw-btn amber" id="resetFuelBtn" type="button" title="Reset cumulative fuel used">↺ mL</button>
+          <div class="telltale" id="tripCostWrap" style="color: var(--green); font-size: 12px;" title="Inland 93 ULP cost">
+            <span id="tripCostVal">R0.00</span>
+          </div>
+          <button class="hw-btn amber" id="resetFuelBtn" type="button" title="Reset cumulative fuel & cost">↺ mL</button>
           <div class="telltale" style="color: var(--green-dim); font-size: 11px;">
             <span id="minMaxText">MIN -- · AVG --</span>
           </div>
@@ -548,6 +551,10 @@
     </div>
 
     <div class="meta-line" id="vehicleBanner">Connecting...</div>
+    <div class="cal-row">
+      <span id="fuelPriceBanner" style="color: var(--green);">INLAND 93 ULP: R26.35/L</span>
+      <button class="hw-btn amber" id="syncPriceBtn" type="button">SYNC 93 (AA SA)</button>
+    </div>
 
     <div class="cal-row">
       <label for="presetSelect">PRESET</label>
@@ -618,7 +625,11 @@
         dtcTell: $("dtcTell"),
         dtcVal: $("dtcVal"),
         tripFuelVal: $("tripFuelVal"),
+        tripCostVal: $("tripCostVal"),
+        tripCostWrap: $("tripCostWrap"),
         resetFuelBtn: $("resetFuelBtn"),
+        fuelPriceBanner: $("fuelPriceBanner"),
+        syncPriceBtn: $("syncPriceBtn"),
         minMaxText: $("minMaxText"),
         peakSvgVal: $("peakSvgVal"),
         sparkCanvas: $("sparkCanvas"),
@@ -889,6 +900,16 @@
           const ml = Number(d.trip_fuel_ml);
           els.tripFuelVal.textContent = ml < 100 ? `Σ${ml.toFixed(1)}mL` : `Σ${Math.round(ml)}mL`;
         }
+        if (d.fuel_price_zar_per_l != null) {
+          const p = Number(d.fuel_price_zar_per_l);
+          const dt = d.fuel_price_date || "";
+          const src = d.fuel_price_source || "AA SA";
+          els.fuelPriceBanner.textContent = `INLAND 93 ULP: R${p.toFixed(2)}/L (${dt} · ${src})`;
+          els.tripCostWrap.title = `Inland 93 ULP: R${p.toFixed(2)}/L (${dt})`;
+        }
+        if (d.trip_cost_zar != null) {
+          els.tripCostVal.textContent = `R${Number(d.trip_cost_zar).toFixed(2)}`;
+        }
         if (d.throttle_pct != null) {
           targetTps = Number(d.throttle_pct);
           const ti = Math.round(targetTps);
@@ -1090,7 +1111,20 @@
 
       els.resetFuelBtn.addEventListener("click", async () => {
         els.tripFuelVal.textContent = "Σ0.0mL";
+        els.tripCostVal.textContent = "R0.00";
         try { await fetch("/api/reset_fuel", { method: "POST" }); } catch (_) {}
+      });
+
+      els.syncPriceBtn.addEventListener("click", async () => {
+        els.syncPriceBtn.textContent = "SYNCING...";
+        try {
+          const res = await fetch("/api/refresh_fuel_price", { method: "POST" });
+          if (res.ok) {
+            const info = await res.json();
+            els.fuelPriceBanner.textContent = `INLAND 93 ULP: R${Number(info.zar_per_l).toFixed(2)}/L (${info.effective_date} · ${info.source})`;
+          }
+        } catch (_) {}
+        els.syncPriceBtn.textContent = "SYNC 93 (AA SA)";
       });
 
       els.presetSelect.addEventListener("change", () => {

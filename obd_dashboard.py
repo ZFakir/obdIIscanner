@@ -20,6 +20,8 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +41,10 @@ from obd_scanner import (
 UI_HTML_PATH = Path(__file__).with_name("dashboard_ui.html")
 WATCH_HTML_PATH = Path(__file__).with_name("watch_ui.html")
 CAL_JSON_PATH = Path(__file__).with_name("swift_calibration.json")
+FUEL_PRICE_JSON_PATH = Path(__file__).with_name("swift_fuel_price.json")
+AA_FUEL_AJAX_URL = "https://aa.co.za/wp-admin/admin-ajax.php"
+DEFAULT_INLAND_93_ZAR = 26.35
+DEFAULT_INLAND_93_DATE = "2026-12-02"
 
 # 2022 Suzuki Swift 1.2 (K12M) standard cluster limits
 SWIFT_MAX_RPM = 8000
@@ -85,6 +91,65 @@ def save_calibration(cal: dict[str, Any]) -> None:
         pass
 
 
+def load_cached_fuel_price() -> dict[str, Any]:
+    if FUEL_PRICE_JSON_PATH.exists():
+        try:
+            data = json.loads(FUEL_PRICE_JSON_PATH.read_text(encoding="utf-8"))
+            price = float(data.get("zar_per_l", 0))
+            if 5.0 <= price <= 100.0:
+                return {
+                    "zar_per_l": price,
+                    "effective_date": str(data.get("effective_date") or DEFAULT_INLAND_93_DATE),
+                    "source": str(data.get("source") or "Cached 93"),
+                    "fetched_ts": float(data.get("fetched_ts", 0)),
+                }
+        except Exception:
+            pass
+    return {
+        "zar_per_l": DEFAULT_INLAND_93_ZAR,
+        "effective_date": DEFAULT_INLAND_93_DATE,
+        "source": "Default 93",
+        "fetched_ts": 0.0,
+    }
+
+
+def fetch_aa_inland_93_price() -> dict[str, Any] | None:
+    """Pull official South Africa Inland 93 Unleaded (ULP) price from AA South Africa."""
+    try:
+        body_data = urllib.parse.urlencode({"action": "getFuelPricesStart"}).encode("ascii")
+        req = urllib.request.Request(
+            AA_FUEL_AJAX_URL,
+            data=body_data,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": "https://aa.co.za/fuel-pricing/",
+                "User-Agent": "SwiftOBD/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+        prices = parsed[0]["prices"]
+        if not prices.get("ok"):
+            return None
+        latest = prices["fuelPrices"][0]
+        price = float(latest["unleaded93Inland"])
+        if not (5.0 <= price <= 100.0):
+            return None
+        info = {
+            "zar_per_l": round(price, 2),
+            "effective_date": str(latest.get("updatedOn") or "Live"),
+            "source": "AA SA 93",
+            "fetched_ts": time.time(),
+        }
+        try:
+            FUEL_PRICE_JSON_PATH.write_text(json.dumps(info, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+        return info
+    except Exception:
+        return None
+
+
 def classify_swift_rpm(rpm: int) -> str:
     if rpm >= SWIFT_REDLINE_RPM:
         return "redline"
@@ -111,6 +176,7 @@ class TelemetryHub:
         self._lock = threading.Lock()
         self._subscribers: set[queue.Queue[str]] = set()
         self.calibration: dict[str, Any] = load_calibration()
+        self.fuel_price: dict[str, Any] = load_cached_fuel_price()
         self.trip_fuel_ml: float = 0.0
         self._last_fuel_ts: float | None = None
         self.latest: dict[str, Any] = {
@@ -130,6 +196,10 @@ class TelemetryHub:
             "fuel_lh": None,
             "fuel_ml_s": None,
             "trip_fuel_ml": 0.0,
+            "fuel_price_zar_per_l": self.fuel_price["zar_per_l"],
+            "fuel_price_date": self.fuel_price["effective_date"],
+            "fuel_price_source": self.fuel_price["source"],
+            "trip_cost_zar": 0.0,
             "speed_kmh": 0.0,
             "latency_ms": 0,
             "kwp_bytes": [],
@@ -175,11 +245,30 @@ class TelemetryHub:
         with self._lock:
             self._subscribers.discard(q)
 
+    def refresh_fuel_price(self, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            age = time.time() - float(self.fuel_price.get("fetched_ts", 0))
+            current = dict(self.fuel_price)
+        if not force and age < 12 * 3600:
+            return current
+        fresh = fetch_aa_inland_93_price()
+        if fresh:
+            with self._lock:
+                self.fuel_price = fresh
+                self.latest["fuel_price_zar_per_l"] = fresh["zar_per_l"]
+                self.latest["fuel_price_date"] = fresh["effective_date"]
+                self.latest["fuel_price_source"] = fresh["source"]
+                self.latest["trip_cost_zar"] = round((self.trip_fuel_ml / 1000.0) * fresh["zar_per_l"], 2)
+                self._broadcast_locked(json.dumps(self.latest))
+            return dict(fresh)
+        return current
+
     def reset_fuel(self) -> float:
         with self._lock:
             self.trip_fuel_ml = 0.0
             self._last_fuel_ts = time.monotonic()
             self.latest["trip_fuel_ml"] = 0.0
+            self.latest["trip_cost_zar"] = 0.0
             self.latest["ts"] = time.time()
             encoded = json.dumps(self.latest)
             self._broadcast_locked(encoded)
@@ -213,6 +302,11 @@ class TelemetryHub:
             elif not payload.get("connected"):
                 self._last_fuel_ts = None
             payload["trip_fuel_ml"] = round(self.trip_fuel_ml, 2)
+            price = float(self.fuel_price["zar_per_l"])
+            payload["fuel_price_zar_per_l"] = price
+            payload["fuel_price_date"] = self.fuel_price["effective_date"]
+            payload["fuel_price_source"] = self.fuel_price["source"]
+            payload["trip_cost_zar"] = round((self.trip_fuel_ml / 1000.0) * price, 2)
             encoded = json.dumps(payload)
             self.latest = dict(payload)
             self._broadcast_locked(encoded)
@@ -669,7 +763,12 @@ def make_handler(hub: TelemetryHub):
 
             if self.path == "/api/reset_fuel":
                 hub.reset_fuel()
-                self._send_json({"trip_fuel_ml": 0.0})
+                self._send_json({"trip_fuel_ml": 0.0, "trip_cost_zar": 0.0})
+                return
+
+            if self.path == "/api/refresh_fuel_price":
+                info = hub.refresh_fuel_price(force=True)
+                self._send_json(info)
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
@@ -690,6 +789,16 @@ def main() -> int:
     args = parser.parse_args()
 
     hub = TelemetryHub()
+
+    def _fuel_price_sync_loop() -> None:
+        while not worker.stop_event.is_set():
+            info = hub.refresh_fuel_price(force=False)
+            print(
+                f"[fuel] Inland 93 ULP: R{info['zar_per_l']:.2f}/L ({info['effective_date']}, {info['source']})",
+                flush=True,
+            )
+            worker.stop_event.wait(12 * 3600)
+
     worker = ScannerWorker(
         hub=hub,
         port=args.port,
@@ -699,6 +808,7 @@ def main() -> int:
         demo=args.demo,
     )
     worker.start()
+    threading.Thread(target=_fuel_price_sync_loop, daemon=True).start()
 
     server = ThreadingHTTPServer((args.host, args.http_port), make_handler(hub))
     lan_ip = get_lan_ip()

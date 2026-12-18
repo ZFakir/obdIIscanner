@@ -8,6 +8,7 @@ venv/
 # Local diagnostic captures & runtime calibration (may contain vehicle VIN)
 obd_output.json
 swift_calibration.json
+swift_fuel_price.json
 
 # Built Android artifacts & local SDK paths
 *.apk

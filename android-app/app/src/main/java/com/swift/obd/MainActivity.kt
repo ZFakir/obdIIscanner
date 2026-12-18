@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var gpsTracker: GpsSpeedTracker
     private lateinit var obdClient: ObdElmClient
+    private lateinit var fuelPriceRepo: FuelPriceRepository
 
     private val pairedDevicesState = mutableStateOf<List<PairedBtDevice>>(emptyList())
     private val preferKmPerLState = mutableStateOf(false)
@@ -57,14 +58,18 @@ class MainActivity : ComponentActivity() {
         val savedCal = loadSavedCalibration()
         preferKmPerLState.value = getPrefs().getBoolean("prefer_km_per_l", false)
         obdClient = ObdElmClient(lifecycleScope, gpsTracker, savedCal)
+        fuelPriceRepo = FuelPriceRepository(this, lifecycleScope)
+        fuelPriceRepo.startPeriodicSync()
 
         requestRequiredPermissions()
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val telemetry by obdClient.state.collectAsState()
+                val fuelPrice by fuelPriceRepo.priceInfo.collectAsState()
                 DashboardScreen(
                     state = telemetry,
+                    fuelPrice = fuelPrice,
                     pairedDevices = pairedDevicesState.value,
                     preferKmPerL = preferKmPerLState.value,
                     onToggleEconomyUnit = {
@@ -78,6 +83,18 @@ class MainActivity : ComponentActivity() {
                     onDisconnect = { obdClient.disconnect() },
                     onResetFuel = { obdClient.resetFuelUsed() },
                     onResetTrip = { obdClient.resetTripAndPeaks() },
+                    onRefreshFuelPrice = {
+                        fuelPriceRepo.refreshNow { ok, info ->
+                            runOnUiThread {
+                                val msg = if (ok) {
+                                    "Inland 93 ULP: R%.2f/L (%s)".format(info.zarPerLiter, info.effectiveDate)
+                                } else {
+                                    "Using cached 93 ULP: R%.2f/L".format(info.zarPerLiter)
+                                }
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
                     onUpdateCalibration = { cal ->
                         saveCalibration(cal)
                         obdClient.updateCalibration(cal)
@@ -94,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        fuelPriceRepo.stop()
         obdClient.disconnect()
         gpsTracker.stop()
     }

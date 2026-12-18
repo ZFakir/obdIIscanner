@@ -96,6 +96,7 @@ private val ChamferSmall = CutCornerShape(5.dp)
 @Composable
 fun DashboardScreen(
     state: TelemetryState,
+    fuelPrice: FuelPriceInfo,
     pairedDevices: List<PairedBtDevice>,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
@@ -105,6 +106,7 @@ fun DashboardScreen(
     onDisconnect: () -> Unit,
     onResetFuel: () -> Unit,
     onResetTrip: () -> Unit,
+    onRefreshFuelPrice: () -> Unit,
     onUpdateCalibration: (RpmCalibration) -> Unit
 ) {
     var showDevicePicker by remember { mutableStateOf(false) }
@@ -160,6 +162,7 @@ fun DashboardScreen(
                 if (isLandscape) {
                     LandscapeBinnacle(
                         state = state,
+                        fuelPrice = fuelPrice,
                         preferKmPerL = preferKmPerL,
                         onToggleEconomyUnit = onToggleEconomyUnit,
                         onResetFuel = onResetFuel,
@@ -168,6 +171,7 @@ fun DashboardScreen(
                 } else {
                     PortraitBinnacle(
                         state = state,
+                        fuelPrice = fuelPrice,
                         preferKmPerL = preferKmPerL,
                         onToggleEconomyUnit = onToggleEconomyUnit,
                         onResetFuel = onResetFuel,
@@ -202,9 +206,11 @@ fun DashboardScreen(
     if (showCalibrationDialog) {
         CalibrationDialog(
             state = state,
+            fuelPrice = fuelPrice,
             preferKmPerL = preferKmPerL,
             onToggleEconomyUnit = onToggleEconomyUnit,
             onResetTrip = onResetTrip,
+            onRefreshFuelPrice = onRefreshFuelPrice,
             onApplyCalibration = {
                 onUpdateCalibration(it)
                 showCalibrationDialog = false
@@ -321,6 +327,7 @@ private fun BezelControlStrip(
 @Composable
 private fun PortraitBinnacle(
     state: TelemetryState,
+    fuelPrice: FuelPriceInfo,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetFuel: () -> Unit,
@@ -372,7 +379,9 @@ private fun PortraitBinnacle(
         // Bottom Citroën annunciator / telltale & trip odometer bar
         AnnunciatorFooterStrip(
             state = state,
+            fuelPrice = fuelPrice,
             preferKmPerL = preferKmPerL,
+            showTripAvg = false,
             onToggleEconomyUnit = onToggleEconomyUnit,
             onResetFuel = onResetFuel,
             modifier = Modifier
@@ -385,6 +394,7 @@ private fun PortraitBinnacle(
 @Composable
 private fun LandscapeBinnacle(
     state: TelemetryState,
+    fuelPrice: FuelPriceInfo,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetFuel: () -> Unit,
@@ -439,7 +449,9 @@ private fun LandscapeBinnacle(
 
         AnnunciatorFooterStrip(
             state = state,
+            fuelPrice = fuelPrice,
             preferKmPerL = preferKmPerL,
+            showTripAvg = true,
             onToggleEconomyUnit = onToggleEconomyUnit,
             onResetFuel = onResetFuel,
             modifier = Modifier
@@ -962,7 +974,9 @@ private fun FuelWing(
 @Composable
 private fun AnnunciatorFooterStrip(
     state: TelemetryState,
+    fuelPrice: FuelPriceInfo,
     preferKmPerL: Boolean,
+    showTripAvg: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetFuel: () -> Unit,
     modifier: Modifier = Modifier
@@ -1019,7 +1033,7 @@ private fun AnnunciatorFooterStrip(
             )
         }
 
-        // Compact LCD Trip Computer: distance · cumulative fuel (mL) + 1-tap reset · avg economy
+        // Compact LCD Trip Computer: distance · cumulative fuel (mL) · live ZAR cost + 1-tap reset
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1030,6 +1044,8 @@ private fun AnnunciatorFooterStrip(
             } else {
                 "Σ${fuelMl.roundToInt()}mL"
             }
+            val costZar = state.tripFuelLiters * fuelPrice.zarPerLiter
+            val costStr = "R%.2f".format(costZar)
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1056,15 +1072,24 @@ private fun AnnunciatorFooterStrip(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = avgStr,
+                    text = costStr,
                     color = PhosphorGreen,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace
                 )
+                if (showTripAvg) {
+                    Text(
+                        text = avgStr,
+                        color = PhosphorDim,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
 
-            // Dedicated 1-tap cumulative fuel mL reset button
+            // Dedicated 1-tap cumulative fuel (mL) & cost (R) reset button
             Box(
                 modifier = Modifier
                     .clip(ChamferSmall)
@@ -1505,9 +1530,11 @@ private fun BluetoothPickerDialog(
 @Composable
 private fun CalibrationDialog(
     state: TelemetryState,
+    fuelPrice: FuelPriceInfo,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetTrip: () -> Unit,
+    onRefreshFuelPrice: () -> Unit,
     onApplyCalibration: (RpmCalibration) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1612,6 +1639,36 @@ private fun CalibrationDialog(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(GlassRecess)
+                        .border(1.dp, LcdHairline, ChamferSmall)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "93 INLAND: R%.2f/L".format(fuelPrice.zarPerLiter),
+                            color = PhosphorGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "${fuelPrice.effectiveDate} · ${fuelPrice.sourceLabel}",
+                            color = PhosphorDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    OutlinedButton(onClick = onRefreshFuelPrice, shape = ChamferSmall) {
+                        Text("SYNC 93", color = FrenchAmber, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
 
