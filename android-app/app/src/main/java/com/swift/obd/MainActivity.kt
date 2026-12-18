@@ -42,8 +42,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Keep car HUD screen awake while driving
+        // Keep car HUD screen awake while driving and match dark binnacle bezel bars
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = 0xFF0A0C09.toInt()
+            window.navigationBarColor = 0xFF0A0C09.toInt()
+        }
 
         val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         bluetoothAdapter = btManager?.adapter

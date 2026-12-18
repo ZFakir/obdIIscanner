@@ -123,6 +123,11 @@ class TelemetryHub:
             "rpm": 0,
             "rpm_zone": "normal",
             "coolant_c": None,
+            "engine_temp_c": None,
+            "throttle_pct": None,
+            "fuel_lh": None,
+            "speed_kmh": 0.0,
+            "latency_ms": 0,
             "kwp_bytes": [],
             "calibration": dict(self.calibration),
             "error": None,
@@ -232,17 +237,23 @@ class ScannerWorker(threading.Thread):
         t0 = time.monotonic()
         while not self.stop_event.is_set():
             t = time.monotonic() - t0
-            rpm = int(750 + 35 * math.sin(t * 2.1) + (2800 * max(0.0, math.sin(t * 0.4)) ** 4))
+            accel = max(0.0, math.sin(t * 0.4)) ** 2
+            rpm = int(750 + 35 * math.sin(t * 2.1) + (3400 * accel))
+            throttle = max(0.0, min(100.0, 12.0 + 65.0 * accel + 2.0 * math.sin(t * 1.3)))
+            speed = max(0.0, 78.0 * accel)
+            coolant = int(86 + 3 * math.sin(t * 0.08))
+            eng_temp = int(92 + 4 * math.sin(t * 0.09))
+            fuel_lh = max(0.25, min(22.0, 0.60 * (rpm / 750.0) * (1.0 + 2.6 * (throttle / 100.0))))
             cal = self.hub.get_calibration()
             raw_u16 = int(rpm / cal["scale"])
             sim_bytes = [0xFF] * 32
             sim_bytes[15] = 0x02
-            sim_bytes[17] = 128 + int(2 * math.sin(t))
-            sim_bytes[18] = 128
-            sim_bytes[21] = 112
+            sim_bytes[17] = eng_temp + 40
+            sim_bytes[18] = coolant + 40
+            sim_bytes[21] = coolant - 12 + 40
             sim_bytes[23] = (raw_u16 >> 8) & 0xFF
             sim_bytes[24] = raw_u16 & 0xFF
-            sim_bytes[27] = max(0, min(255, int(rpm / 5)))
+            sim_bytes[27] = max(0, min(254, int(143 + throttle * 0.85)))
             self.hub.publish(
                 {
                     "connected": True,
@@ -255,12 +266,17 @@ class ScannerWorker(threading.Thread):
                     "voltage": 13.7,
                     "rpm": rpm,
                     "rpm_zone": classify_swift_rpm(rpm),
-                    "coolant_c": 88,
+                    "coolant_c": coolant,
+                    "engine_temp_c": eng_temp,
+                    "throttle_pct": round(throttle, 1),
+                    "fuel_lh": round(fuel_lh, 2),
+                    "speed_kmh": round(speed, 1),
+                    "latency_ms": 14,
                     "kwp_bytes": sim_bytes,
                     "error": None,
                 }
             )
-            time.sleep(0.15)
+            time.sleep(0.033)
 
     def _select_ports(self) -> list[str]:
         if self.explicit_port:
@@ -308,37 +324,39 @@ class ScannerWorker(threading.Thread):
 
     def _stream_from_port(self, port: str) -> None:
         print(f"[scanner] Opening {port} @ {self.baudrate} baud...", flush=True)
-        with serial.Serial(port, self.baudrate, timeout=0.6, write_timeout=2.0) as ser:
-            time.sleep(0.5)
-            atz = send_at_command(ser, "ATZ", timeout=3.5)
+        with serial.Serial(port, self.baudrate, timeout=0.025, write_timeout=2.0) as ser:
+            time.sleep(0.25)
+            atz = send_at_command(ser, "ATZ", timeout=3.0)
             if not any(k in atz.upper() for k in ("ELM", "OBD", "STN", "OK")):
                 raise RuntimeError(f"ELM327 did not respond on {port}: {atz!r}")
 
-            send_at_command(ser, "ATE0", 1.5)
-            send_at_command(ser, "ATL0", 1.5)
-            send_at_command(ser, "ATS0", 1.5)
-            send_at_command(ser, "ATAL", 1.5)
-            voltage = _parse_voltage(send_at_command(ser, "ATRV", 1.5))
+            send_at_command(ser, "ATE0", 1.0)
+            send_at_command(ser, "ATL0", 1.0)
+            send_at_command(ser, "ATS0", 1.0)
+            send_at_command(ser, "ATAL", 1.0)
+            send_at_command(ser, "ATAT2", 1.0)
+            voltage = _parse_voltage(send_at_command(ser, "ATRV", 1.2))
 
             # 1. Try standard OBD-II Mode 01
-            send_at_command(ser, "ATH0", 1.5)
-            send_at_command(ser, "ATSP0", 1.5)
-            pid00 = send_at_command(ser, "0100", 6.0)
+            send_at_command(ser, "ATH0", 1.0)
+            send_at_command(ser, "ATSP0", 1.0)
+            pid00 = send_at_command(ser, "0100", 5.0)
             if "4100" in pid00.replace(" ", "").upper():
                 self._stream_standard_obd(ser, port, voltage)
                 return
 
             # 2. Fall back to KWP2000-over-CAN (7E0 -> 7E8, Protocol 6)
-            send_at_command(ser, "ATH1", 1.5)
-            send_at_command(ser, "ATSP6", 1.5)
-            send_at_command(ser, "ATCAF1", 1.5)
-            send_at_command(ser, "ATSH7E0", 1.5)
-            send_at_command(ser, "ATCRA7E8", 1.5)
-            send_at_command(ser, "ATSTFF", 1.5)
+            send_at_command(ser, "ATH1", 1.0)
+            send_at_command(ser, "ATSP6", 1.0)
+            send_at_command(ser, "ATCAF1", 1.0)
+            send_at_command(ser, "ATSH7E0", 1.0)
+            send_at_command(ser, "ATCRA7E8", 1.0)
+            send_at_command(ser, "ATST32", 1.0)
+            send_at_command(ser, "ATAT2", 1.0)
 
-            tp_lines = send_at_lines(ser, "3E", 2.0)
+            tp_lines = send_at_lines(ser, "3E", 1.8)
             tp_payload, _, _ = parse_isotp_can_frames(tp_lines)
-            vin_lines = send_at_lines(ser, "1A90", 2.5)
+            vin_lines = send_at_lines(ser, "1A90", 2.0)
             vin_payload, _, _ = parse_isotp_can_frames(vin_lines)
 
             if not (
@@ -351,50 +369,77 @@ class ScannerWorker(threading.Thread):
             if vin_payload and vin_payload[:2] == b"\x5A\x90":
                 vin = vin_payload[2:].rstrip(b"\x00\xFF").decode("ascii", errors="replace").strip()
 
-            time.sleep(0.15)
-            d0_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, "21D0", 2.0))
+            time.sleep(0.04)
+            d0_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, "21D0", 1.8))
             ecu_sw = (
                 _printable_ascii(d0_payload[2:])
                 if d0_payload and d0_payload[:2] == b"\x61\xD0"
                 else "KWP2000-CAN ECU"
             )
 
-            time.sleep(0.15)
-            dtc_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, "1800FF00", 2.0))
+            time.sleep(0.04)
+            dtc_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, "1800FF00", 1.8))
             dtc_count = (
                 int(dtc_payload[1])
                 if dtc_payload and len(dtc_payload) >= 2 and dtc_payload[0] == 0x58
                 else None
             )
 
+            # Low-latency CAN tuning: probe frame count and tighten ATST to 80ms (0x14)
+            probe_lines = send_at_lines(ser, "2100", 1.2)
+            frame_count = sum(1 for ln in probe_lines if ln.replace(" ", "").upper().startswith("7E8"))
+            send_at_command(ser, "ATST14", 0.8)
+
+            live_cmd = "2100"
+            if 1 <= frame_count <= 9:
+                fast_cmd = f"2100{frame_count}"
+                fast_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, fast_cmd, 0.8))
+                if fast_payload and len(fast_payload) >= 28 and fast_payload[:2] == b"\x61\x00":
+                    live_cmd = fast_cmd
+
             print(
-                f"[scanner] KWP2000-CAN live on {port}! VIN={vin}, ECU={ecu_sw}, DTCs={dtc_count}",
+                f"[scanner] KWP2000-CAN live on {port} ({live_cmd})! VIN={vin}, ECU={ecu_sw}, DTCs={dtc_count}",
                 flush=True,
             )
 
-            last_volt_ts = 0.0
+            last_volt_ts = time.monotonic()
             consecutive_misses = 0
+            relaxed_timeout = False
             while not self.stop_event.is_set():
                 now = time.monotonic()
-                if now - last_volt_ts >= 2.0:
-                    v = _parse_voltage(send_at_command(ser, "ATRV", 1.0))
+                if now - last_volt_ts >= 5.0:
+                    v = _parse_voltage(send_at_command(ser, "ATRV", 0.5))
                     if v is not None:
                         voltage = v
                     last_volt_ts = now
 
-                lines = send_at_lines(ser, "2100", 1.8)
+                t_poll = time.monotonic()
+                lines = send_at_lines(ser, live_cmd, 0.65)
+                rtt_ms = max(1, int((time.monotonic() - t_poll) * 1000))
                 payload, _, _ = parse_isotp_can_frames(lines)
                 if payload and len(payload) >= 28 and payload[:2] == b"\x61\x00":
                     consecutive_misses = 0
                     body = list(payload[2:])
                     rpm_est = self.hub.compute_kwp_rpm(body)
-                    coolant_est = body[18] - 40 if body[18] != 0xFF else None
+                    coolant_est = body[18] - 40 if len(body) > 18 and body[18] != 0xFF else None
+                    eng_temp_est = body[17] - 40 if len(body) > 17 and body[17] != 0xFF else coolant_est
+                    if len(body) > 27 and body[27] != 0xFF:
+                        delta = max(0, body[27] - 143)
+                        rpm_load = max(0, rpm_est - 750) / 5250.0 * 65.0
+                        throttle_est = min(100.0, max(delta * 1.15, rpm_load * 0.65 + delta * 0.65))
+                    else:
+                        throttle_est = max(0.0, min(100.0, max(0, rpm_est - 700) / 5300.0 * 80.0))
+                    fuel_lh = (
+                        0.0
+                        if rpm_est < 250
+                        else max(0.25, min(22.0, 0.60 * (rpm_est / 750.0) * (1.0 + 2.6 * (throttle_est / 100.0))))
+                    )
                     self.hub.publish(
                         {
                             "connected": True,
                             "mode": "kwp2000",
                             "port": port,
-                            "protocol": "KWP2000-over-CAN (500k 7E0->7E8)",
+                            "protocol": f"KWP2000-CAN ({live_cmd})",
                             "vin": vin,
                             "ecu_software": ecu_sw,
                             "dtc_count": dtc_count,
@@ -402,14 +447,25 @@ class ScannerWorker(threading.Thread):
                             "rpm": rpm_est,
                             "rpm_zone": classify_swift_rpm(rpm_est),
                             "coolant_c": coolant_est,
+                            "engine_temp_c": eng_temp_est,
+                            "throttle_pct": round(throttle_est, 1),
+                            "fuel_lh": round(fuel_lh, 2),
+                            "speed_kmh": 0.0,
+                            "latency_ms": rtt_ms,
                             "kwp_bytes": body,
                             "error": None,
                         }
                     )
                 else:
                     consecutive_misses += 1
-                    if consecutive_misses >= 8:
-                        raise RuntimeError("Lost ECU 21 00 stream (8 consecutive empty replies)")
+                    if live_cmd != "2100" and consecutive_misses == 2:
+                        live_cmd = "2100"
+                    elif not relaxed_timeout and consecutive_misses == 4:
+                        relaxed_timeout = True
+                        send_at_command(ser, "ATST28", 0.6)
+                    if consecutive_misses >= 10:
+                        raise RuntimeError("Lost ECU 21 00 stream (10 consecutive empty replies)")
+                    time.sleep(0.015)
 
                 if self.poll_delay > 0:
                     time.sleep(self.poll_delay)
@@ -417,26 +473,65 @@ class ScannerWorker(threading.Thread):
     def _stream_standard_obd(
         self, ser: serial.Serial, port: str, voltage: float | None
     ) -> None:
-        proto = send_at_command(ser, "ATDP", 1.5)
-        print(f"[scanner] Standard OBD-II live on {port} ({proto})", flush=True)
+        proto = send_at_command(ser, "ATDP", 1.2)
+        send_at_command(ser, "ATAT2", 0.8)
+        send_at_command(ser, "ATST14", 0.8)
+        fast_probe = _parse_obd_pid_bytes(send_at_lines(ser, "010C1", 0.6), "41", "0C")
+        hint = "1" if fast_probe and len(fast_probe) >= 2 else ""
+        print(f"[scanner] Standard OBD-II live on {port} ({proto}, hint={hint!r})", flush=True)
+
         last_slow_ts = 0.0
+        slow_idx = 0
+        cycle = 0
         coolant_c: int | None = None
+        throttle_pct: float | None = None
+        speed_kmh = 0.0
+        tps_misses = 0
+        spd_misses = 0
+
         while not self.stop_event.is_set():
-            rpm_bytes = _parse_obd_pid_bytes(send_at_lines(ser, "010C", 1.5), "41", "0C")
+            t_poll = time.monotonic()
+            rpm_bytes = _parse_obd_pid_bytes(send_at_lines(ser, f"010C{hint}", 0.55), "41", "0C")
             rpm = ((rpm_bytes[0] << 8) | rpm_bytes[1]) / 4.0 if rpm_bytes and len(rpm_bytes) >= 2 else None
 
+            if cycle % 2 == 0 and tps_misses < 3:
+                tps_b = _parse_obd_pid_bytes(send_at_lines(ser, f"0111{hint}", 0.4), "41", "11")
+                if tps_b:
+                    throttle_pct = round(tps_b[0] * 100.0 / 255.0, 1)
+                    tps_misses = 0
+                else:
+                    tps_misses += 1
+            elif cycle % 2 == 1 and spd_misses < 3:
+                spd_b = _parse_obd_pid_bytes(send_at_lines(ser, f"010D{hint}", 0.4), "41", "0D")
+                if spd_b:
+                    speed_kmh = float(spd_b[0])
+                    spd_misses = 0
+                else:
+                    spd_misses += 1
+
             now = time.monotonic()
-            if now - last_slow_ts >= 2.0:
-                v = _parse_voltage(send_at_command(ser, "ATRV", 1.0))
-                if v is not None:
-                    voltage = v
-                ect = _parse_obd_pid_bytes(send_at_lines(ser, "0105", 1.5), "41", "05")
-                if ect:
-                    coolant_c = ect[0] - 40
+            if now - last_slow_ts >= 3.0:
+                if slow_idx % 2 == 0:
+                    v = _parse_voltage(send_at_command(ser, "ATRV", 0.45))
+                    if v is not None:
+                        voltage = v
+                else:
+                    ect = _parse_obd_pid_bytes(send_at_lines(ser, f"0105{hint}", 0.45), "41", "05")
+                    if ect:
+                        coolant_c = ect[0] - 40
+                slow_idx += 1
                 last_slow_ts = now
+
+            rtt_ms = max(1, int((time.monotonic() - t_poll) * 1000))
+            cycle += 1
 
             if rpm is not None:
                 rpm_int = round(rpm)
+                fuel_lh = (
+                    0.0
+                    if rpm_int < 250
+                    else round(max(0.25, min(22.0, 0.60 * (rpm_int / 750.0) * (1.0 + 2.6 * ((throttle_pct or 10.0) / 100.0)))), 2)
+                )
                 self.hub.publish(
                     {
                         "connected": True,
@@ -450,6 +545,11 @@ class ScannerWorker(threading.Thread):
                         "rpm": rpm_int,
                         "rpm_zone": classify_swift_rpm(rpm_int),
                         "coolant_c": coolant_c,
+                        "engine_temp_c": coolant_c,
+                        "throttle_pct": throttle_pct,
+                        "fuel_lh": fuel_lh,
+                        "speed_kmh": speed_kmh,
+                        "latency_ms": rtt_ms,
                         "kwp_bytes": [],
                         "error": None,
                     }
@@ -550,7 +650,7 @@ def main() -> int:
     parser.add_argument("--name", default="OBDII", help="Bluetooth device name hint (default: OBDII).")
     parser.add_argument("--host", default="0.0.0.0", help="HTTP bind host (default: 0.0.0.0 for LAN/watch access).")
     parser.add_argument("--http-port", type=int, default=8765, help="HTTP port (default: 8765).")
-    parser.add_argument("--delay", type=float, default=0.05, help="Extra delay between ECU polls in seconds.")
+    parser.add_argument("--delay", type=float, default=0.0, help="Extra delay between ECU polls in seconds (default: 0.0).")
     parser.add_argument("--open", action="store_true", help="Automatically open the dashboard in your default browser.")
     parser.add_argument("--demo", action="store_true", help="Run with simulated live RPM data.")
     args = parser.parse_args()

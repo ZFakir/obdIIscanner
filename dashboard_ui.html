@@ -4,751 +4,640 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <title>2022 Suzuki Swift 1.2 — Live RPM Dashboard</title>
+  <title>Swift 1.2 — Citroën Digit Cluster</title>
   <style>
-    @layer base, layout, components;
-
     :root {
       color-scheme: dark;
-
-      --bg-canvas: #090c12;
-      --bg-surface: #111622;
-      --bg-surface-elevated: #171e2e;
-      --border-subtle: rgba(148, 163, 184, 0.14);
-      --border-strong: rgba(148, 163, 184, 0.28);
-
-      --text-primary: #f1f5f9;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-
-      --accent-cyan: #22d3ee;
-      --accent-blue: #3b82f6;
-      --accent-emerald: #10b981;
-      --accent-amber: #f59e0b;
-      --accent-red: #ef4444;
-
-      --radius-lg: 18px;
-      --radius-md: 12px;
-      --radius-sm: 8px;
-
-      --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
-      --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
-
-      accent-color: var(--accent-cyan);
-      scrollbar-color: #334155 #090c12;
+      --chassis: #0a0c09;
+      --glass: #050805;
+      --bezel: #232c21;
+      --hairline: #1e2d1e;
+      --ghost: #141d14;
+      --ghost-amber: #211a0b;
+      --green: #7eff55;
+      --green-soft: #56c93e;
+      --green-dim: #476942;
+      --amber: #ffae00;
+      --amber-dim: #7a5612;
+      --red: #ff3319;
+      --cold: #5cd6ff;
+      --font-mono: "Cascadia Code", "Consolas", "JetBrains Mono", ui-monospace, monospace;
     }
 
-    @layer base {
-      html, body {
-        margin: 0;
-        padding: 0;
-        background-color: var(--bg-canvas);
-        color: var(--text-primary);
-        font-family: var(--font-sans);
-        line-height: 1.45;
-        min-block-size: 100dvh;
-      }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
-      h1, h2, h3, p {
-        margin: 0;
-      }
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--chassis);
+      color: var(--green);
+      font-family: var(--font-mono);
+      user-select: none;
+    }
 
-      button, select, input {
-        font: inherit;
-        color: inherit;
-      }
+    body[data-zone="redline"] {
+      background: #1a0705;
+    }
 
-      a {
-        color: var(--accent-cyan);
-        text-decoration: none;
-      }
+    .cluster-shell {
+      height: 100dvh;
+      width: 100vw;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
 
-      a:hover {
-        text-decoration: underline;
+    /* Ultra-slim matte hardware bezel strip */
+    .bezel-strip {
+      height: 34px;
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 10px;
+      background: #101410;
+      border: 1px solid var(--hairline);
+      clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+      font-size: 11px;
+    }
+
+    .bezel-left, .bezel-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .led-rect {
+      width: 11px;
+      height: 6px;
+      background: var(--amber);
+      box-shadow: 0 0 6px var(--amber);
+      flex: 0 0 auto;
+    }
+    .bezel-strip[data-state="live"] .led-rect {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .bezel-strip[data-state="error"] .led-rect {
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+    }
+
+    .mode-tag {
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      color: var(--green);
+    }
+
+    .perf-tag {
+      color: var(--green-dim);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hw-btn {
+      background: #0b0f0b;
+      color: var(--green-soft);
+      border: 1px solid var(--hairline);
+      padding: 4px 8px;
+      font: 700 10px/1 var(--font-mono);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .hw-btn:hover {
+      border-color: var(--green);
+      color: var(--green);
+    }
+    .hw-btn.amber {
+      color: var(--amber);
+      border-color: var(--amber-dim);
+    }
+    .hw-btn.amber:hover {
+      border-color: var(--amber);
+    }
+
+    /* Main recessed smoked-glass Citroën binnacle */
+    .binnacle {
+      flex: 1 1 auto;
+      min-height: 0;
+      position: relative;
+      background:
+        repeating-linear-gradient(
+          to bottom,
+          rgba(126, 255, 85, 0.018) 0px,
+          rgba(126, 255, 85, 0.018) 1px,
+          transparent 1px,
+          transparent 3px
+        ),
+        radial-gradient(ellipse at 50% 48%, #0a120a 0%, var(--glass) 72%);
+      border: 1.5px solid var(--bezel);
+      clip-path: polygon(12px 0, calc(100% - 12px) 0, 100% 12px, 100% calc(100% - 12px), calc(100% - 12px) 100%, 12px 100%, 0 calc(100% - 12px), 0 12px);
+      display: flex;
+      flex-direction: column;
+      padding: 6px 12px 8px;
+      overflow: hidden;
+    }
+
+    body[data-zone="redline"] .binnacle {
+      border-color: var(--red);
+      box-shadow: inset 0 0 36px rgba(255, 51, 25, 0.16);
+    }
+
+    /* Unified instrument stage: Left Thermal Wing | Hero Tachometer | Right Fuel Wing */
+    .stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(92px, 130px) minmax(0, 1fr) minmax(98px, 138px);
+      align-items: center;
+      gap: 6px;
+    }
+
+    @media (max-width: 640px) {
+      .stage {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr auto;
+      }
+      .wings-mobile-row {
+        display: flex;
+        justify-content: space-between;
       }
     }
 
-    @layer layout {
-      .app-shell {
-        max-inline-size: 1220px;
-        margin-inline: auto;
-        padding: 18px 20px 36px;
-        display: grid;
-        gap: 16px;
-      }
-
-      .topbar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 14px 18px;
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-lg);
-      }
-
-      .main-grid {
-        display: grid;
-        grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
-        gap: 16px;
-        align-items: stretch;
-      }
-
-      @media (max-width: 900px) {
-        .main-grid {
-          grid-template-columns: 1fr;
-        }
-      }
-
-      .metrics-row {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-        gap: 12px;
-      }
+    .wing {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      height: min(170px, 56%);
+    }
+    .wing.right {
+      justify-content: flex-end;
     }
 
-    @layer components {
-      .brand-title {
-        font-size: 1.05rem;
-        font-weight: 700;
-        letter-spacing: 0.02em;
-      }
+    .vbar {
+      width: 14px;
+      height: 100%;
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 3px;
+    }
+    .vbar-seg {
+      flex: 1;
+      background: var(--ghost);
+    }
 
-      .brand-sub {
-        font-size: 0.78rem;
-        color: var(--text-secondary);
-        font-family: var(--font-mono);
-      }
+    .wing-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .wing.right .wing-stack {
+      align-items: flex-end;
+    }
 
-      .status-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        background: var(--bg-surface-elevated);
-        border: 1px solid var(--border-subtle);
-        font-variant-numeric: tabular-nums;
-      }
+    .sym-readout {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .sym-val {
+      font-size: clamp(16px, 2.3vw, 22px);
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -0.02em;
+    }
+    .sym-val.sub {
+      font-size: clamp(13px, 1.7vw, 17px);
+    }
+    .sym-unit {
+      font-size: 9px;
+      color: var(--green-dim);
+      font-weight: 700;
+    }
+    .sym-unit.amber { color: var(--amber-dim); }
 
-      .status-dot {
-        inline-size: 9px;
-        block-size: 9px;
-        border-radius: 50%;
-        background: var(--accent-amber);
-        box-shadow: 0 0 8px var(--accent-amber);
-      }
+    .iso-icon {
+      width: 20px;
+      height: 20px;
+      flex: 0 0 auto;
+    }
+    .iso-icon.sm {
+      width: 16px;
+      height: 16px;
+    }
 
-      .status-pill[data-state="live"] .status-dot {
-        background: var(--accent-emerald);
-        box-shadow: 0 0 10px var(--accent-emerald);
-      }
+    /* Hero single tachometer SVG fills available center space */
+    .tach-stage {
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      display: grid;
+      place-items: center;
+    }
 
-      .status-pill[data-state="error"] .status-dot {
-        background: var(--accent-red);
-        box-shadow: 0 0 10px var(--accent-red);
-      }
+    #tachSvg {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+      max-width: 100%;
+      overflow: visible;
+    }
 
-      .card {
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-lg);
-        padding: 18px;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-      }
+    /* Bottom Citroën annunciator strip */
+    .footer-strip {
+      flex: 0 0 auto;
+      border-top: 1px solid var(--hairline);
+      padding-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-variant-numeric: tabular-nums;
+    }
 
-      .card-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
+    .telltale-group {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
 
-      .card-title {
-        font-size: 0.8rem;
-        text-transform: uppercase;
-        letter-spacing: 0.09em;
-        color: var(--text-secondary);
-        font-weight: 600;
-      }
+    .telltale {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      font-weight: 800;
+    }
 
-      .tach-wrap {
-        position: relative;
-        display: grid;
-        place-items: center;
-        padding-block: 4px 12px;
-      }
+    .spark-wrap {
+      flex: 1 1 auto;
+      max-width: 320px;
+      height: 26px;
+      border: 1px solid var(--hairline);
+      background: #040704;
+      position: relative;
+    }
+    #sparkCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
 
-      .tach-svg {
-        inline-size: 100%;
-        max-inline-size: 370px;
-        block-size: auto;
-        overflow: visible;
-      }
+    /* Collapsible Calibration & Raw Byte Inspector Overlay Drawer */
+    .drawer {
+      position: fixed;
+      inset: 46px 12px 12px;
+      background: rgba(9, 12, 9, 0.97);
+      border: 1.5px solid var(--green-dim);
+      padding: 14px 16px;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      z-index: 30;
+    }
+    .drawer[data-open="true"] {
+      display: flex;
+    }
 
-      .tach-readout {
-        position: absolute;
-        inset-block-end: 2px;
-        text-align: center;
-        pointer-events: none;
-      }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--hairline);
+      padding-bottom: 8px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+    }
 
-      .rpm-value {
-        font-size: 2.75rem;
-        font-weight: 800;
-        line-height: 1;
-        letter-spacing: -0.02em;
-        font-variant-numeric: tabular-nums;
-        color: var(--text-primary);
-        text-shadow: 0 0 24px rgba(34, 211, 238, 0.25);
-      }
+    .cal-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .cal-row select, .cal-row input {
+      background: #050805;
+      border: 1px solid var(--green-dim);
+      color: var(--green);
+      font: 700 11px var(--font-mono);
+      padding: 4px 7px;
+    }
 
-      .rpm-value[data-zone="idle"] {
-        color: var(--accent-emerald);
-        text-shadow: 0 0 22px rgba(16, 185, 129, 0.3);
-      }
+    .rev-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 11px;
+    }
+    .rev-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--hairline);
+      background: #060b06;
+    }
 
-      .rpm-value[data-zone="shift"] {
-        color: var(--accent-amber);
-        text-shadow: 0 0 24px rgba(245, 158, 11, 0.38);
-      }
+    .byte-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+      gap: 5px;
+    }
+    .byte-cell {
+      background: #050805;
+      border: 1px solid var(--hairline);
+      padding: 4px;
+      text-align: center;
+    }
+    .byte-cell[data-changed="true"] {
+      border-color: var(--amber);
+      background: rgba(255, 174, 0, 0.12);
+    }
+    .byte-cell[data-empty="true"] { opacity: 0.3; }
+    .byte-idx { font-size: 9px; color: var(--green-dim); }
+    .byte-hex { font-size: 12px; font-weight: 800; color: var(--green); }
+    .byte-dec { font-size: 9px; color: var(--amber-dim); }
 
-      .rpm-value[data-zone="redline"] {
-        color: var(--accent-red);
-        text-shadow: 0 0 28px rgba(239, 68, 68, 0.5);
-      }
-
-      .rpm-unit {
-        font-size: 0.74rem;
-        font-weight: 700;
-        letter-spacing: 0.16em;
-        color: var(--text-secondary);
-        margin-block-start: 4px;
-      }
-
-      .swift-legend {
-        display: flex;
-        justify-content: space-between;
-        gap: 6px;
-        font-size: 0.72rem;
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-      }
-
-      .tach-stats {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 8px;
-        padding-block-start: 10px;
-        border-block-start: 1px solid var(--border-subtle);
-      }
-
-      .stat-mini {
-        background: var(--bg-surface-elevated);
-        border-radius: var(--radius-sm);
-        padding: 8px 10px;
-        text-align: center;
-      }
-
-      .stat-mini-label {
-        font-size: 0.68rem;
-        text-transform: uppercase;
-        letter-spacing: 0.07em;
-        color: var(--text-muted);
-      }
-
-      .stat-mini-val {
-        font-size: 1.05rem;
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        margin-block-start: 2px;
-      }
-
-      .chart-container {
-        position: relative;
-        flex: 1;
-        min-block-size: 225px;
-        background: #0c101a;
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-md);
-        overflow: hidden;
-      }
-
-      #rpmChart {
-        display: block;
-        inline-size: 100%;
-        block-size: 100%;
-      }
-
-      .metric-card {
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-md);
-        padding: 14px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-
-      .metric-label {
-        font-size: 0.72rem;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--text-secondary);
-      }
-
-      .metric-val {
-        font-size: 1.55rem;
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .metric-sub {
-        font-size: 0.75rem;
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-      }
-
-      .cal-bar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px 10px;
-        padding: 11px 13px;
-        background: var(--bg-surface-elevated);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-md);
-        font-size: 0.8rem;
-      }
-
-      .cal-bar select, .cal-bar input[type="number"] {
-        background: var(--bg-canvas);
-        border: 1px solid var(--border-strong);
-        border-radius: var(--radius-sm);
-        padding: 5px 8px;
-        font-size: 0.8rem;
-      }
-
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 11px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border-strong);
-        background: var(--bg-surface-elevated);
-        font-size: 0.8rem;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 140ms ease, border-color 140ms ease;
-      }
-
-      .btn:hover:not(:disabled) {
-        background: #222d44;
-        border-color: var(--accent-cyan);
-      }
-
-      .btn-primary {
-        background: rgba(34, 211, 238, 0.14);
-        border-color: rgba(34, 211, 238, 0.55);
-        color: var(--accent-cyan);
-      }
-
-      .btn-primary:hover:not(:disabled) {
-        background: rgba(34, 211, 238, 0.24);
-      }
-
-      .btn-emerald {
-        background: rgba(16, 185, 129, 0.14);
-        border-color: rgba(16, 185, 129, 0.55);
-        color: var(--accent-emerald);
-      }
-
-      .btn-emerald:hover:not(:disabled) {
-        background: rgba(16, 185, 129, 0.25);
-      }
-
-      .btn-active {
-        background: rgba(245, 158, 11, 0.2);
-        border-color: var(--accent-amber);
-        color: var(--accent-amber);
-      }
-
-      .rev-results {
-        display: none;
-        padding: 12px 14px;
-        background: rgba(34, 211, 238, 0.06);
-        border: 1px solid rgba(34, 211, 238, 0.28);
-        border-radius: var(--radius-md);
-        font-size: 0.82rem;
-        gap: 8px;
-        flex-direction: column;
-      }
-
-      .rev-results[data-visible="true"] {
-        display: flex;
-      }
-
-      .rev-candidate {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 7px 10px;
-        background: var(--bg-surface);
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border-subtle);
-        font-family: var(--font-mono);
-        font-size: 0.78rem;
-      }
-
-      details.byte-inspector {
-        background: var(--bg-surface);
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-lg);
-        padding: 14px 18px;
-      }
-
-      details.byte-inspector summary {
-        cursor: pointer;
-        font-size: 0.82rem;
-        font-weight: 600;
-        color: var(--text-secondary);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        user-select: none;
-      }
-
-      .byte-grid {
-        margin-block-start: 14px;
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
-        gap: 6px;
-        font-family: var(--font-mono);
-      }
-
-      .byte-cell {
-        background: var(--bg-canvas);
-        border: 1px solid var(--border-subtle);
-        border-radius: 6px;
-        padding: 6px;
-        text-align: center;
-        transition: border-color 180ms ease, background-color 180ms ease;
-      }
-
-      .byte-cell[data-changed="true"] {
-        border-color: var(--accent-cyan);
-        background: rgba(34, 211, 238, 0.14);
-      }
-
-      .byte-cell[data-empty="true"] {
-        opacity: 0.35;
-      }
-
-      .byte-idx { font-size: 0.65rem; color: var(--text-muted); }
-      .byte-hex { font-size: 0.9rem; font-weight: 700; color: var(--text-primary); }
-      .byte-dec { font-size: 0.68rem; color: var(--text-secondary); }
-
-      @media (prefers-reduced-motion: reduce) {
-        .btn, .byte-cell { transition: none; }
-      }
+    .meta-line {
+      font-size: 10px;
+      color: var(--green-dim);
     }
   </style>
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div>
-        <h1 class="brand-title">2022 Suzuki Swift 1.2 (K12M) — Live RPM Cluster</h1>
-        <p class="brand-sub" id="vehicleBanner">Connecting to scanner...</p>
+  <div class="cluster-shell">
+    <!-- Ultra-slim Bezel Hardware Strip -->
+    <header class="bezel-strip" id="bezelStrip" data-state="connecting">
+      <div class="bezel-left">
+        <span class="led-rect"></span>
+        <span class="mode-tag" id="modeTag">SYNC</span>
+        <span class="perf-tag" id="perfTag">0.0Hz · --ms</span>
       </div>
-      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        <a class="btn btn-primary" href="/watch">T500 240×240 Watch View</a>
-        <div class="status-pill" id="connPill" data-state="connecting">
-          <span class="status-dot"></span>
-          <span id="connText">Connecting...</span>
-        </div>
-        <div class="status-pill"><span id="hzText">0.0 Hz</span></div>
-        <button class="btn" id="resetPeakBtn" type="button">Reset Peak</button>
+      <div class="bezel-right">
+        <a class="hw-btn" href="/watch">240×240</a>
+        <button class="hw-btn" id="resetPeakBtn" type="button">RST ▲</button>
+        <button class="hw-btn amber" id="drawerBtn" type="button">CAL / HEX</button>
       </div>
     </header>
 
-    <section class="main-grid">
-      <!-- 2022 Suzuki Swift 1.2 K12M Tachometer -->
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Swift 1.2 K12M Tachometer</h2>
-          <span class="brand-sub" id="rpmSourceBadge">--</span>
-        </div>
+    <!-- Single Unified Citroën Digital Binnacle -->
+    <main class="binnacle">
+      <section class="stage">
+        <!-- Left Wing: Thermal Vertical LCD Bargraph + ISO Symbols -->
+        <aside class="wing left">
+          <div class="vbar" id="coolantBar" aria-label="Coolant temp bar"></div>
+          <div class="wing-stack">
+            <div class="sym-readout" id="coolantGroup" style="color: var(--green);">
+              <svg class="iso-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="3" x2="12" y2="15" />
+                <circle cx="12" cy="16" r="2.6" fill="currentColor" stroke="none" />
+                <line x1="12" y1="6" x2="16" y2="6" />
+                <line x1="12" y1="10" x2="16" y2="10" />
+                <polyline points="3,21 7,19 12,21 17,19 21,21" />
+              </svg>
+              <span class="sym-val" id="coolantVal">--°</span>
+            </div>
+            <div class="sym-readout" id="engineGroup" style="color: var(--amber);">
+              <svg class="iso-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="miter">
+                <polygon points="3,14 6,10 15,10 21,7 17,17 5,17" />
+                <circle cx="21" cy="13.5" r="1.6" fill="currentColor" stroke="none" />
+              </svg>
+              <span class="sym-val sub" id="engineVal">--°</span>
+            </div>
+          </div>
+        </aside>
 
-        <div class="tach-wrap">
-          <svg class="tach-svg" viewBox="0 0 340 250" aria-label="2022 Suzuki Swift 1.2 Tachometer">
+        <!-- Center Hero: Single Unified Segmented VFD Tachometer + Concentric Throttle + 7-Seg Digital Core -->
+        <div class="tach-stage">
+          <svg id="tachSvg" viewBox="0 0 460 360" aria-label="Suzuki Swift 1.2 Citroën Digital Tachometer">
             <defs>
-              <linearGradient id="rpmArcGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#10b981" />
-                <stop offset="22%" stop-color="#22d3ee" />
-                <stop offset="65%" stop-color="#3b82f6" />
-                <stop offset="82%" stop-color="#f59e0b" />
-                <stop offset="100%" stop-color="#ef4444" />
-              </linearGradient>
-              <filter id="glow">
-                <feGaussianBlur stdDeviation="3.5" result="blur" />
+              <filter id="phosphorGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="2.6" result="b" />
                 <feMerge>
-                  <feMergeNode in="blur" />
+                  <feMergeNode in="b" />
                   <feMergeNode in="SourceGraphic" />
                 </feMerge>
               </filter>
             </defs>
 
-            <path id="trackArc" fill="none" stroke="#1e293b" stroke-width="18" stroke-linecap="round" />
-            <!-- Swift 1.2 Warm Idle Band (650 - 800 RPM) -->
-            <path id="idleArc" fill="none" stroke="rgba(16, 185, 129, 0.42)" stroke-width="18" stroke-linecap="butt" />
-            <!-- Swift 1.2 Shift Warning (5200 - 6000 RPM) -->
-            <path id="shiftArc" fill="none" stroke="rgba(245, 158, 11, 0.28)" stroke-width="18" stroke-linecap="butt" />
-            <!-- Swift 1.2 Redline (6000 - 8000 RPM, cut @ 6200) -->
-            <path id="redlineArc" fill="none" stroke="rgba(239, 68, 68, 0.38)" stroke-width="18" stroke-linecap="butt" />
-            <path id="valueArc" fill="none" stroke="url(#rpmArcGrad)" stroke-width="18" stroke-linecap="round" filter="url(#glow)" />
-            <g id="tickGroup"></g>
-            <g id="needleGroup" transform="rotate(-125 170 165)">
-              <polygon points="166,165 174,165 171,36 169,36" fill="#f8fafc" filter="url(#glow)" />
-              <circle cx="170" cy="165" r="11" fill="#0f172a" stroke="#22d3ee" stroke-width="3" />
+            <!-- Reticle ring -->
+            <circle cx="230" cy="202" r="175" fill="none" stroke="#1e2d1e" stroke-width="1" opacity="0.65" />
+
+            <!-- Idle band outer bracket & 6200 limiter notch -->
+            <path id="idleBracket" fill="none" stroke="#56c93e" stroke-width="3" />
+            <line id="cutNotch" stroke="#ff3319" stroke-width="3" />
+
+            <!-- 40 stepped outer RPM VFD segments -->
+            <g id="rpmSegGroup"></g>
+
+            <!-- 20 concentric inner Amber Throttle segments -->
+            <g id="tpsSegGroup"></g>
+
+            <!-- Scale numerals 0..8 -->
+            <g id="scaleNumGroup"></g>
+
+            <!-- Shift / Redline chevron bar above 7-seg RPM -->
+            <g id="shiftBarGroup">
+              <rect x="176" y="132" width="18" height="4" fill="#141d14" />
+              <rect x="198" y="132" width="18" height="4" fill="#141d14" />
+              <rect x="220" y="132" width="18" height="4" fill="#141d14" />
+              <rect x="242" y="132" width="18" height="4" fill="#141d14" />
+              <rect x="264" y="132" width="18" height="4" fill="#141d14" />
             </g>
+
+            <!-- Hero 4-digit 7-segment RPM LCD (0ms instant update) -->
+            <g id="rpmDigitsGroup" transform="translate(148, 146)" filter="url(#phosphorGlow)"></g>
+
+            <!-- Hairline divider -->
+            <line x1="164" y1="224" x2="296" y2="224" stroke="#1e2d1e" stroke-width="1.2" />
+
+            <!-- Sub-window: 3-digit 7-seg Speed + Peak RPM -->
+            <g id="speedDigitsGroup" transform="translate(160, 236)"></g>
+            <text x="234" y="266" fill="#7a5612" font-size="10" font-weight="700" font-family="monospace">km/h</text>
+            <text id="peakSvgVal" x="302" y="254" text-anchor="end" fill="#476942" font-size="13" font-weight="800" font-family="monospace">▲----</text>
+            <text x="302" y="268" text-anchor="end" fill="#2a3d28" font-size="9" font-weight="700" font-family="monospace">×1000</text>
           </svg>
+        </div>
 
-          <div class="tach-readout">
-            <div class="rpm-value" id="rpmNumber" data-zone="normal">0</div>
-            <div class="rpm-unit" id="rpmZoneLabel">RPM • SWIFT 1.2</div>
+        <!-- Right Wing: Fuel Burn Vertical Bar + Fuel Flow + Throttle % -->
+        <aside class="wing right">
+          <div class="wing-stack">
+            <div class="sym-readout" style="color: var(--green);">
+              <span class="sym-val" id="fuelVal">-.-</span>
+              <span class="sym-unit">L/h</span>
+              <svg class="iso-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                <rect x="4" y="3" width="11" height="18" />
+                <rect x="6.5" y="6" width="6" height="4.5" fill="currentColor" stroke="none" />
+                <line x1="2" y1="21" x2="17" y2="21" />
+                <polyline points="15,8 19.5,10.5 19.5,17.5 17,17.5" />
+              </svg>
+            </div>
+            <div class="sym-readout" id="tpsGroup" style="color: var(--amber);">
+              <span class="sym-val sub" id="tpsVal">--%</span>
+              <svg class="iso-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="8.5" />
+                <line x1="6" y1="18" x2="18" y2="6" stroke-width="2.4" />
+              </svg>
+            </div>
+          </div>
+          <div class="vbar" id="fuelBar" aria-label="Fuel burn bar"></div>
+        </aside>
+      </section>
+
+      <!-- Bottom Integrated Annunciator Telltale & Oscilloscope Strip -->
+      <footer class="footer-strip">
+        <div class="telltale-group">
+          <div class="telltale" id="voltTell" style="color: var(--green-dim);">
+            <svg class="iso-icon sm" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.9">
+              <rect x="2" y="4" width="20" height="12" />
+              <line x1="6" y1="1" x2="6" y2="4" stroke-width="2.6" />
+              <line x1="18" y1="1" x2="18" y2="4" stroke-width="2.6" />
+              <line x1="5" y1="10" x2="9" y2="10" />
+              <line x1="15" y1="10" x2="19" y2="10" />
+              <line x1="17" y1="8" x2="17" y2="12" />
+            </svg>
+            <span id="voltVal">--.-V</span>
+          </div>
+
+          <div class="telltale" id="dtcTell" style="color: var(--green-dim);">
+            <svg class="iso-icon sm" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.8">
+              <polygon points="5,6 16,6 18,9 21,9 21,15 17.5,15 15,17 6.5,17 5,14 2.5,14 2.5,8.5 5,8.5" />
+              <line x1="8" y1="3" x2="14" y2="3" />
+              <line x1="11" y1="3" x2="11" y2="6" />
+            </svg>
+            <span id="dtcVal">-</span>
           </div>
         </div>
 
-        <div class="swift-legend">
-          <span style="color:var(--accent-emerald);">Idle: 650–800</span>
-          <span style="color:var(--accent-amber);">Shift: 5200</span>
-          <span style="color:var(--accent-red);">Redline: 6000 (Cut 6200)</span>
+        <!-- Compact retro phosphor RPM trace -->
+        <div class="spark-wrap">
+          <canvas id="sparkCanvas"></canvas>
         </div>
 
-        <div class="tach-stats">
-          <div class="stat-mini">
-            <div class="stat-mini-label">Min RPM</div>
-            <div class="stat-mini-val" id="minRpm">--</div>
-          </div>
-          <div class="stat-mini">
-            <div class="stat-mini-label">Avg (10s)</div>
-            <div class="stat-mini-val" id="avgRpm">--</div>
-          </div>
-          <div class="stat-mini">
-            <div class="stat-mini-label">Peak RPM</div>
-            <div class="stat-mini-val" id="peakRpm" style="color:var(--accent-amber);">--</div>
-          </div>
+        <div class="telltale" style="color: var(--green-dim); font-size: 11px;">
+          <span id="minMaxText">MIN -- · AVG --</span>
         </div>
-      </article>
-
-      <!-- Live RPM Rolling History Chart + Calibration -->
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Live RPM History (60s)</h2>
-          <button class="btn btn-primary" id="revFinderBtn" type="button">Rev-Blip Auto-Finder</button>
-        </div>
-
-        <div class="chart-container">
-          <canvas id="rpmChart"></canvas>
-        </div>
-
-        <!-- 1-Click Dash Tach Calibration (syncs to backend & T500 watch!) -->
-        <div class="cal-bar" id="kwpCalBar">
-          <label for="presetSelect"><strong>Channel:</strong></label>
-          <select id="presetSelect">
-            <option value="swift_u16_23">Swift 1.2 Calibrated (u16[23..24] × 0.4375)</option>
-            <option value="u16_23_div2.5">KWP 2100 u16[23..24] ÷ 2.5 (×0.40)</option>
-            <option value="u16_23_div2">KWP 2100 u16[23..24] ÷ 2.0 (×0.50)</option>
-            <option value="u16_23_div4">KWP 2100 u16[23..24] ÷ 4.0 (×0.25)</option>
-            <option value="u8_27_mul5">KWP 2100 byte[27] × 5.0</option>
-            <option value="custom">Custom...</option>
-          </select>
-
-          <span id="customControls" style="display:none; gap:6px; align-items:center;">
-            <label>Idx:<input id="customIdx" type="number" min="0" max="31" value="23" style="inline-size:50px;"></label>
-            <select id="customWidth">
-              <option value="2">16-bit</option>
-              <option value="1">8-bit</option>
-            </select>
-            <label>×<input id="customScale" type="number" step="0.005" value="0.4375" style="inline-size:74px;"></label>
-          </span>
-
-          <span style="display:inline-flex; gap:6px; align-items:center; margin-inline-start:auto;">
-            <label for="dashMatchInput">Match Dash Tach:</label>
-            <input id="dashMatchInput" type="number" min="500" max="6200" step="50" value="750" style="inline-size:70px;" title="Enter the RPM currently shown on your Swift dashboard tachometer">
-            <button class="btn btn-emerald" id="matchDashBtn" type="button">Lock Scale</button>
-          </span>
-        </div>
-
-        <div class="brand-sub" id="rawChannelReadout" style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-          <span>raw: --</span>
-          <span id="calSyncStatus">Syncs automatically to /watch & T500 bridge</span>
-        </div>
-
-        <div class="rev-results" id="revResults" data-visible="false">
-          <strong id="revStatusText">Rev-Blip Capture active: gently rev to ~2500–3000 RPM, return to idle, then click Stop.</strong>
-          <div id="revCandidateList" style="display:grid; gap:6px;"></div>
-        </div>
-      </article>
-    </section>
-
-    <!-- Secondary Live Telemetry Cards -->
-    <section class="metrics-row">
-      <div class="metric-card">
-        <span class="metric-label">Battery / Alternator</span>
-        <span class="metric-val" id="voltVal">-- V</span>
-        <span class="metric-sub" id="voltSub">ATRV pin 16</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Engine Temp Est. (B18)</span>
-        <span class="metric-val" id="temp18Val">-- °C</span>
-        <span class="metric-sub" id="temp18Sub">21 00 byte[18] − 40</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Live Sensor (B17)</span>
-        <span class="metric-val" id="b17Val">--</span>
-        <span class="metric-sub" id="b17Sub">21 00 byte[17]</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Live Sensor (B21)</span>
-        <span class="metric-val" id="b21Val">--</span>
-        <span class="metric-sub" id="b21Sub">21 00 byte[21]</span>
-      </div>
-      <div class="metric-card">
-        <span class="metric-label">Fault Codes (DTCs)</span>
-        <span class="metric-val" id="dtcVal">--</span>
-        <span class="metric-sub" id="dtcSub">KWP 18 00 FF 00</span>
-      </div>
-    </section>
-
-    <details class="byte-inspector">
-      <summary>Live 21 00 ECU Stream Byte Inspector (flashes cyan on live updates)</summary>
-      <div class="byte-grid" id="byteGrid"></div>
-    </details>
+      </footer>
+    </main>
   </div>
+
+  <!-- Collapsible Calibration, Rev-Blip Finder & Raw KWP2000 Byte Inspector Drawer -->
+  <section class="drawer" id="calDrawer" data-open="false">
+    <div class="drawer-head">
+      <span>SWIFT 1.2 K12M — CALIBRATION & KWP2000 21 00 INSPECTOR</span>
+      <button class="hw-btn amber" id="closeDrawerBtn" type="button">CLOSE [ESC]</button>
+    </div>
+
+    <div class="meta-line" id="vehicleBanner">Connecting...</div>
+
+    <div class="cal-row">
+      <label for="presetSelect">PRESET</label>
+      <select id="presetSelect">
+        <option value="swift_u16_23" selected>Swift 1.2 u16[23..24] × 0.4375</option>
+        <option value="u16_23_div2.5">u16[23..24] ÷ 2.5 (×0.4)</option>
+        <option value="u16_23_div2">u16[23..24] ÷ 2.0 (×0.5)</option>
+        <option value="u16_23_div4">u16[23..24] ÷ 4.0 (×0.25)</option>
+        <option value="u8_27_mul5">byte[27] × 5</option>
+        <option value="custom">Custom</option>
+      </select>
+      <span id="customControls" style="display:none; gap:6px; align-items:center;">
+        idx <input id="customIdx" type="number" min="0" max="31" value="23" style="width:52px;">
+        <select id="customWidth">
+          <option value="2">u16</option>
+          <option value="1">u8</option>
+        </select>
+        × <input id="customScale" type="number" step="0.001" value="0.4375" style="width:74px;">
+      </span>
+      <span>|</span>
+      <label for="dashMatchInput">DASH RPM</label>
+      <input id="dashMatchInput" type="number" min="400" max="7500" step="25" value="750" style="width:74px;">
+      <button class="hw-btn" id="matchDashBtn" type="button">LOCK SCALE</button>
+      <button class="hw-btn amber" id="revFinderBtn" type="button">REV-BLIP FINDER</button>
+    </div>
+
+    <div class="meta-line" id="calSyncStatus">Syncs live to /watch & T500.</div>
+    <div class="rev-list" id="revCandidateList"></div>
+
+    <div>
+      <div class="meta-line" style="margin-bottom:6px;">LIVE KWP2000 21 00 PAYLOAD BYTES (AMBER = CHANGING)</div>
+      <div class="byte-grid" id="byteGrid"></div>
+    </div>
+  </section>
 
   <script>
     (() => {
-      // 2022 Suzuki Swift 1.2 (K12M) Instrument Cluster Specs
       const MAX_RPM = 8000;
       const IDLE_MIN = 650;
       const IDLE_MAX = 800;
-      const SHIFT_WARN_RPM = 5200;
-      const REDLINE_RPM = 6000;
-      const REV_LIMIT_RPM = 6200;
-      const START_ANGLE = -125;
-      const END_ANGLE = 125;
-      const CX = 170, CY = 165, R = 132;
+      const SHIFT_WARN = 5200;
+      const REDLINE = 6000;
+      const REV_LIMIT = 6200;
 
+      const CX = 230, CY = 202, OUTER_R = 168;
+      const START_DEG = 148, SWEEP_DEG = 244;
+      const TOTAL_RPM_SEGS = 40;
+      const TOTAL_TPS_SEGS = 20;
+      const NS = "http://www.w3.org/2000/svg";
+
+      const $ = id => document.getElementById(id);
       const els = {
-        vehicleBanner: document.getElementById("vehicleBanner"),
-        connPill: document.getElementById("connPill"),
-        connText: document.getElementById("connText"),
-        hzText: document.getElementById("hzText"),
-        rpmSourceBadge: document.getElementById("rpmSourceBadge"),
-        rpmNumber: document.getElementById("rpmNumber"),
-        rpmZoneLabel: document.getElementById("rpmZoneLabel"),
-        minRpm: document.getElementById("minRpm"),
-        avgRpm: document.getElementById("avgRpm"),
-        peakRpm: document.getElementById("peakRpm"),
-        trackArc: document.getElementById("trackArc"),
-        idleArc: document.getElementById("idleArc"),
-        shiftArc: document.getElementById("shiftArc"),
-        redlineArc: document.getElementById("redlineArc"),
-        valueArc: document.getElementById("valueArc"),
-        tickGroup: document.getElementById("tickGroup"),
-        needleGroup: document.getElementById("needleGroup"),
-        voltVal: document.getElementById("voltVal"),
-        voltSub: document.getElementById("voltSub"),
-        temp18Val: document.getElementById("temp18Val"),
-        temp18Sub: document.getElementById("temp18Sub"),
-        b17Val: document.getElementById("b17Val"),
-        b17Sub: document.getElementById("b17Sub"),
-        b21Val: document.getElementById("b21Val"),
-        b21Sub: document.getElementById("b21Sub"),
-        dtcVal: document.getElementById("dtcVal"),
-        byteGrid: document.getElementById("byteGrid"),
-        presetSelect: document.getElementById("presetSelect"),
-        customControls: document.getElementById("customControls"),
-        customIdx: document.getElementById("customIdx"),
-        customWidth: document.getElementById("customWidth"),
-        customScale: document.getElementById("customScale"),
-        dashMatchInput: document.getElementById("dashMatchInput"),
-        matchDashBtn: document.getElementById("matchDashBtn"),
-        rawChannelReadout: document.getElementById("rawChannelReadout"),
-        calSyncStatus: document.getElementById("calSyncStatus"),
-        kwpCalBar: document.getElementById("kwpCalBar"),
-        revFinderBtn: document.getElementById("revFinderBtn"),
-        revResults: document.getElementById("revResults"),
-        revStatusText: document.getElementById("revStatusText"),
-        revCandidateList: document.getElementById("revCandidateList"),
-        resetPeakBtn: document.getElementById("resetPeakBtn"),
-        canvas: document.getElementById("rpmChart"),
+        bezelStrip: $("bezelStrip"),
+        modeTag: $("modeTag"),
+        perfTag: $("perfTag"),
+        vehicleBanner: $("vehicleBanner"),
+        coolantBar: $("coolantBar"),
+        coolantGroup: $("coolantGroup"),
+        coolantVal: $("coolantVal"),
+        engineGroup: $("engineGroup"),
+        engineVal: $("engineVal"),
+        fuelBar: $("fuelBar"),
+        fuelVal: $("fuelVal"),
+        tpsGroup: $("tpsGroup"),
+        tpsVal: $("tpsVal"),
+        voltTell: $("voltTell"),
+        voltVal: $("voltVal"),
+        dtcTell: $("dtcTell"),
+        dtcVal: $("dtcVal"),
+        minMaxText: $("minMaxText"),
+        peakSvgVal: $("peakSvgVal"),
+        sparkCanvas: $("sparkCanvas"),
+        idleBracket: $("idleBracket"),
+        cutNotch: $("cutNotch"),
+        rpmSegGroup: $("rpmSegGroup"),
+        tpsSegGroup: $("tpsSegGroup"),
+        scaleNumGroup: $("scaleNumGroup"),
+        shiftBarGroup: $("shiftBarGroup"),
+        rpmDigitsGroup: $("rpmDigitsGroup"),
+        speedDigitsGroup: $("speedDigitsGroup"),
+        calDrawer: $("calDrawer"),
+        drawerBtn: $("drawerBtn"),
+        closeDrawerBtn: $("closeDrawerBtn"),
+        resetPeakBtn: $("resetPeakBtn"),
+        presetSelect: $("presetSelect"),
+        customControls: $("customControls"),
+        customIdx: $("customIdx"),
+        customWidth: $("customWidth"),
+        customScale: $("customScale"),
+        dashMatchInput: $("dashMatchInput"),
+        matchDashBtn: $("matchDashBtn"),
+        revFinderBtn: $("revFinderBtn"),
+        revCandidateList: $("revCandidateList"),
+        calSyncStatus: $("calSyncStatus"),
+        byteGrid: $("byteGrid"),
       };
-
-      function polarToXY(angleDeg, radius) {
-        const rad = ((angleDeg - 90) * Math.PI) / 180;
-        return [CX + radius * Math.cos(rad), CY + radius * Math.sin(rad)];
-      }
-
-      function describeArc(startDeg, endDeg, radius) {
-        const [x1, y1] = polarToXY(startDeg, radius);
-        const [x2, y2] = polarToXY(endDeg, radius);
-        const largeArc = endDeg - startDeg > 180 ? 1 : 0;
-        return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
-      }
-
-      function rpmToAngle(rpm) {
-        const clamped = Math.max(0, Math.min(MAX_RPM, rpm));
-        return START_ANGLE + (clamped / MAX_RPM) * (END_ANGLE - START_ANGLE);
-      }
-
-      function initGauge() {
-        els.trackArc.setAttribute("d", describeArc(START_ANGLE, END_ANGLE, R));
-        els.idleArc.setAttribute("d", describeArc(rpmToAngle(IDLE_MIN), rpmToAngle(IDLE_MAX), R));
-        els.shiftArc.setAttribute("d", describeArc(rpmToAngle(SHIFT_WARN_RPM), rpmToAngle(REDLINE_RPM), R));
-        els.redlineArc.setAttribute("d", describeArc(rpmToAngle(REDLINE_RPM), END_ANGLE, R));
-        els.valueArc.setAttribute("d", describeArc(START_ANGLE, START_ANGLE + 0.5, R));
-
-        const ns = "http://www.w3.org/2000/svg";
-        for (let r = 0; r <= MAX_RPM; r += 500) {
-          const isMajor = r % 1000 === 0;
-          const deg = rpmToAngle(r);
-          const [x1, y1] = polarToXY(deg, R - 13);
-          const [x2, y2] = polarToXY(deg, isMajor ? R - 27 : R - 20);
-          const tick = document.createElementNS(ns, "line");
-          tick.setAttribute("x1", x1);
-          tick.setAttribute("y1", y1);
-          tick.setAttribute("x2", x2);
-          tick.setAttribute("y2", y2);
-          tick.setAttribute("stroke", r >= REDLINE_RPM ? "#ef4444" : isMajor ? "#cbd5e1" : "#475569");
-          tick.setAttribute("stroke-width", isMajor ? "2.5" : "1.5");
-          els.tickGroup.appendChild(tick);
-
-          if (isMajor) {
-            const [lx, ly] = polarToXY(deg, R - 42);
-            const txt = document.createElementNS(ns, "text");
-            txt.setAttribute("x", lx);
-            txt.setAttribute("y", ly + 4);
-            txt.setAttribute("text-anchor", "middle");
-            txt.setAttribute("fill", r >= REDLINE_RPM ? "#f87171" : "#94a3b8");
-            txt.setAttribute("font-size", "13");
-            txt.setAttribute("font-weight", "700");
-            txt.textContent = String(r / 1000);
-            els.tickGroup.appendChild(txt);
-          }
-        }
-      }
 
       const PRESETS = {
         "swift_u16_23":  { idx: 23, width: 2, scale: 0.4375, label: "Swift 1.2 u16[23..24] × 0.4375" },
@@ -758,55 +647,410 @@
         "u8_27_mul5":    { idx: 27, width: 1, scale: 5.0,    label: "byte[27] × 5.0" },
       };
 
+      const SEG_MASKS = {
+        "0": 0b0111111, "1": 0b0000110, "2": 0b1011011, "3": 0b1001111,
+        "4": 0b1100110, "5": 0b1101101, "6": 0b1111101, "7": 0b0000111,
+        "8": 0b1111111, "9": 0b1101111, "-": 0b1000000, " ": 0,
+      };
+
       let activeCal = { ...PRESETS["swift_u16_23"] };
-      let displayRpm = 0;
-      let targetRpm = 0;
-      let minRpm = Infinity;
-      let peakRpm = 0;
-      const history = [];
-      const sampleTimes = [];
-      let prevBytes = [];
-      let latestPayload = null;
-      let latestRaw = null;
+      let targetRpm = 0, barRpm = 0;
+      let targetTps = 0, barTps = 0;
+      let minRpm = Infinity, peakRpm = 0;
+      let latestRaw = null, prevBytes = [];
+      const history = [], sampleTimes = [];
+      let revCapturing = false, revStatsU8 = {}, revStatsU16 = {};
 
-      let revCapturing = false;
-      let revStatsU8 = {};
-      let revStatsU16 = {};
+      const rpmSegEls = [];
+      const tpsSegEls = [];
+      const scaleNumEls = [];
+      const shiftBarEls = Array.from(els.shiftBarGroup.querySelectorAll("rect"));
+      const coolantBarEls = [];
+      const fuelBarEls = [];
+      const rpmDigitSegs = [];
+      const speedDigitSegs = [];
 
-      async function pushCalibrationToServer(cal) {
+      function radPt(deg, r) {
+        const a = (deg * Math.PI) / 180;
+        return [CX + r * Math.cos(a), CY + r * Math.sin(a)];
+      }
+
+      function trapPoints(rIn, rOut, a0, a1) {
+        const [x0, y0] = radPt(a0, rIn);
+        const [x1, y1] = radPt(a0, rOut);
+        const [x2, y2] = radPt(a1, rOut);
+        const [x3, y3] = radPt(a1, rIn);
+        return `${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${x3.toFixed(1)},${y3.toFixed(1)}`;
+      }
+
+      function buildSevenSegGroup(container, count, w, h, thick, gap) {
+        const all = [];
+        const ht = thick / 2, pad = thick * 0.55, g = thick * 0.18, mid = h / 2;
+        const hPoly = (xOff, y) => {
+          const x0 = xOff + pad + g, x1 = xOff + w - pad - g;
+          return `${x0},${y} ${x0+ht},${y-ht} ${x1-ht},${y-ht} ${x1},${y} ${x1-ht},${y+ht} ${x0+ht},${y+ht}`;
+        };
+        const vPoly = (x, y0, y1) => {
+          const t = y0 + g, b = y1 - g;
+          return `${x},${t} ${x+ht},${t+ht} ${x+ht},${b-ht} ${x},${b} ${x-ht},${b-ht} ${x-ht},${t+ht}`;
+        };
+        for (let d = 0; d < count; d++) {
+          const xOff = d * (w + gap);
+          const polys = [
+            hPoly(xOff, ht),
+            vPoly(xOff + w - ht, ht, mid),
+            vPoly(xOff + w - ht, mid, h - ht),
+            hPoly(xOff, h - ht),
+            vPoly(xOff + ht, mid, h - ht),
+            vPoly(xOff + ht, ht, mid),
+            hPoly(xOff, mid),
+          ];
+          const segEls = polys.map(pts => {
+            const p = document.createElementNS(NS, "polygon");
+            p.setAttribute("points", pts);
+            p.setAttribute("fill", "#141d14");
+            container.appendChild(p);
+            return p;
+          });
+          all.push(segEls);
+        }
+        return all;
+      }
+
+      function renderSevenSeg(digitSegs, str, litColor, ghostColor) {
+        const padded = str.padStart(digitSegs.length, " ");
+        for (let i = 0; i < digitSegs.length; i++) {
+          const mask = SEG_MASKS[padded[i]] || 0;
+          const segs = digitSegs[i];
+          for (let b = 0; b < 7; b++) {
+            segs[b].setAttribute("fill", (mask & (1 << b)) ? litColor : ghostColor);
+          }
+        }
+      }
+
+      function initCluster() {
+        // Vertical 8-segment bars
+        for (let i = 0; i < 8; i++) {
+          const c = document.createElement("div"); c.className = "vbar-seg";
+          els.coolantBar.appendChild(c); coolantBarEls.push(c);
+          const f = document.createElement("div"); f.className = "vbar-seg";
+          els.fuelBar.appendChild(f); fuelBarEls.push(f);
+        }
+
+        // Outer 40-segment stepped BX Digit VFD tachometer
+        const segStep = SWEEP_DEG / TOTAL_RPM_SEGS;
+        for (let i = 0; i < TOTAL_RPM_SEGS; i++) {
+          const prog = i / (TOTAL_RPM_SEGS - 1);
+          const thick = 20 + 18 * prog;
+          const p = document.createElementNS(NS, "polygon");
+          p.setAttribute("points", trapPoints(OUTER_R - thick, OUTER_R, START_DEG + i * segStep + 0.85, START_DEG + (i + 1) * segStep - 0.85));
+          p.setAttribute("fill", "#141d14");
+          els.rpmSegGroup.appendChild(p);
+          rpmSegEls.push(p);
+        }
+
+        // Idle bracket & 6200 cut notch
+        const iStart = START_DEG + (IDLE_MIN / MAX_RPM) * SWEEP_DEG;
+        const iEnd = START_DEG + (IDLE_MAX / MAX_RPM) * SWEEP_DEG;
+        const [ix0, iy0] = radPt(iStart, OUTER_R + 7);
+        const [ix1, iy1] = radPt(iEnd, OUTER_R + 7);
+        els.idleBracket.setAttribute("d", `M ${ix0.toFixed(1)} ${iy0.toFixed(1)} A ${OUTER_R + 7} ${OUTER_R + 7} 0 0 1 ${ix1.toFixed(1)} ${iy1.toFixed(1)}`);
+
+        const cutDeg = START_DEG + (REV_LIMIT / MAX_RPM) * SWEEP_DEG;
+        const [cx0, cy0] = radPt(cutDeg, OUTER_R + 2);
+        const [cx1, cy1] = radPt(cutDeg, OUTER_R + 11);
+        els.cutNotch.setAttribute("x1", cx0); els.cutNotch.setAttribute("y1", cy0);
+        els.cutNotch.setAttribute("x2", cx1); els.cutNotch.setAttribute("y2", cy1);
+
+        // Inner 20-segment concentric Amber TPS arc
+        const tpsStep = SWEEP_DEG / TOTAL_TPS_SEGS;
+        const tpsOut = OUTER_R - 44, tpsIn = tpsOut - 8;
+        for (let i = 0; i < TOTAL_TPS_SEGS; i++) {
+          const p = document.createElementNS(NS, "polygon");
+          p.setAttribute("points", trapPoints(tpsIn, tpsOut, START_DEG + i * tpsStep + 1.1, START_DEG + (i + 1) * tpsStep - 1.1));
+          p.setAttribute("fill", "#211a0b");
+          els.tpsSegGroup.appendChild(p);
+          tpsSegEls.push(p);
+        }
+
+        // Scale numerals 0..8
+        const numR = tpsIn - 16;
+        for (let k = 0; k <= 8; k++) {
+          const deg = START_DEG + (k / 8) * SWEEP_DEG;
+          const [nx, ny] = radPt(deg, numR);
+          const t = document.createElementNS(NS, "text");
+          t.setAttribute("x", nx.toFixed(1));
+          t.setAttribute("y", (ny + 5).toFixed(1));
+          t.setAttribute("text-anchor", "middle");
+          t.setAttribute("font-size", "14");
+          t.setAttribute("font-weight", "800");
+          t.setAttribute("font-family", "monospace");
+          t.setAttribute("fill", k >= 6 ? "#7a281e" : "#476942");
+          t.textContent = String(k);
+          els.scaleNumGroup.appendChild(t);
+          scaleNumEls.push(t);
+        }
+
+        // 7-segment LCD digits: 4-digit RPM + 3-digit Speed
+        rpmDigitSegs.push(...buildSevenSegGroup(els.rpmDigitsGroup, 4, 34, 62, 6.2, 8));
+        speedDigitSegs.push(...buildSevenSegGroup(els.speedDigitsGroup, 3, 20, 34, 3.8, 5));
+        renderSevenSeg(rpmDigitSegs, "   0", "#7eff55", "#141d14");
+        renderSevenSeg(speedDigitSegs, "  0", "#ffae00", "#211a0b");
+      }
+
+      function updateVerticalBar(segEls, fill, lowCol, midCol, highCol) {
+        const lit = Math.round(Math.max(0, Math.min(1, fill)) * segEls.length);
+        for (let i = 0; i < segEls.length; i++) {
+          if (i >= lit) {
+            segEls[i].style.background = "#141d14";
+          } else {
+            const frac = i / (segEls.length - 1);
+            segEls[i].style.background = frac >= 0.78 ? highCol : frac >= 0.25 ? midCol : lowCol;
+          }
+        }
+      }
+
+      function computeRpmFromBytes(bytes, cal) {
+        if (!bytes || bytes.length <= cal.idx + cal.width - 1) return { rpm: 0, raw: null };
+        const raw = cal.width === 2 ? ((bytes[cal.idx] << 8) | bytes[cal.idx + 1]) : bytes[cal.idx];
+        return { rpm: Math.max(0, Math.min(MAX_RPM, Math.round(raw * cal.scale))), raw };
+      }
+
+      function handleTelemetry(d) {
+        const now = Date.now();
+        if (d.connected) {
+          els.bezelStrip.setAttribute("data-state", "live");
+          els.modeTag.textContent = d.port === "DEMO" ? "SIM" : d.mode === "kwp2000" ? "KWP" : "OBD";
+        } else if (d.error) {
+          els.bezelStrip.setAttribute("data-state", "error");
+          els.modeTag.textContent = "ERR";
+          els.perfTag.textContent = d.error;
+        } else {
+          els.bezelStrip.setAttribute("data-state", "connecting");
+          els.modeTag.textContent = "SYNC";
+        }
+
+        const parts = [];
+        if (d.protocol) parts.push(d.protocol);
+        if (d.vin) parts.push(`VIN ${d.vin}`);
+        if (d.ecu_software) parts.push(d.ecu_software);
+        els.vehicleBanner.textContent = parts.join(" · ") || d.error || "Waiting...";
+
+        // Voltage telltale
+        if (d.voltage != null) {
+          els.voltVal.textContent = `${Number(d.voltage).toFixed(1)}V`;
+          els.voltTell.style.color = d.voltage >= 13.0 ? "#7eff55" : d.voltage >= 12.0 ? "#ffae00" : "#ff3319";
+        }
+
+        // DTC telltale
+        if (d.dtc_count != null) {
+          els.dtcVal.textContent = String(d.dtc_count);
+          els.dtcTell.style.color = d.dtc_count === 0 ? "#476942" : "#ff3319";
+        }
+
+        let rpm = d.rpm || 0;
+        const bytes = Array.isArray(d.kwp_bytes) ? d.kwp_bytes : [];
+        if (d.mode === "kwp2000" && bytes.length >= 28) {
+          const calc = computeRpmFromBytes(bytes, activeCal);
+          rpm = calc.rpm;
+          latestRaw = calc.raw;
+          updateByteGrid(bytes);
+          recordRevSample(bytes);
+        }
+
+        // Thermal wing
+        if (d.coolant_c != null) {
+          const c = d.coolant_c;
+          els.coolantVal.textContent = `${c}°`;
+          els.coolantGroup.style.color = c >= 102 ? "#ff3319" : c < 65 ? "#5cd6ff" : "#7eff55";
+          updateVerticalBar(coolantBarEls, (c - 40) / 80, "#5cd6ff", "#7eff55", "#ff3319");
+        }
+        const engT = d.engine_temp_c != null ? d.engine_temp_c : d.coolant_c;
+        if (engT != null) {
+          els.engineVal.textContent = `${engT}°`;
+          els.engineGroup.style.color = engT >= 108 ? "#ff3319" : engT < 65 ? "#5cd6ff" : "#ffae00";
+        }
+
+        // Fuel & Throttle wing
+        if (d.fuel_lh != null) {
+          els.fuelVal.textContent = Number(d.fuel_lh).toFixed(1);
+          updateVerticalBar(fuelBarEls, d.fuel_lh / 14, "#7eff55", "#ffae00", "#ff3319");
+        }
+        if (d.throttle_pct != null) {
+          targetTps = Number(d.throttle_pct);
+          const ti = Math.round(targetTps);
+          els.tpsVal.textContent = `${ti}%`;
+          els.tpsGroup.style.color = ti >= 80 ? "#ff3319" : "#ffae00";
+        }
+
+        // Speed 7-seg (0ms instant)
+        const spd = Math.round(Number(d.speed_kmh || 0));
+        renderSevenSeg(speedDigitSegs, String(Math.max(0, Math.min(299, spd))), "#ffae00", "#211a0b");
+
+        if (d.connected) {
+          targetRpm = rpm;
+          // 0ms instant numeric 7-segment RPM update
+          const rpmCol = rpm >= REDLINE ? "#ff3319" : rpm >= SHIFT_WARN ? "#ffae00" : "#7eff55";
+          renderSevenSeg(rpmDigitSegs, String(Math.max(0, Math.min(9999, rpm))), rpmCol, "#141d14");
+          document.body.setAttribute("data-zone", rpm >= REDLINE ? "redline" : rpm >= SHIFT_WARN ? "shift" : "normal");
+
+          // Shift chevron bars
+          const redLit = rpm >= REDLINE;
+          const shiftLit = rpm >= SHIFT_WARN;
+          shiftBarEls.forEach((el, idx) => {
+            el.setAttribute("fill", redLit ? "#ff3319" : (shiftLit && idx >= 1 && idx <= 3) ? "#ffae00" : "#141d14");
+          });
+
+          if (rpm > 0) {
+            minRpm = Math.min(minRpm, rpm);
+            peakRpm = Math.max(peakRpm, rpm);
+            els.peakSvgVal.textContent = `▲${peakRpm}`;
+            els.peakSvgVal.setAttribute("fill", peakRpm >= REDLINE ? "#ff3319" : "#476942");
+          }
+
+          history.push({ t: now, rpm });
+          while (history.length && history[0].t < now - 30000) history.shift();
+          const avg = history.length ? Math.round(history.reduce((s, p) => s + p.rpm, 0) / history.length) : 0;
+          els.minMaxText.textContent = `MIN ${minRpm === Infinity ? "--" : minRpm} · AVG ${avg}`;
+
+          sampleTimes.push(now);
+          while (sampleTimes.length && sampleTimes[0] < now - 3000) sampleTimes.shift();
+          let hz = 0;
+          if (sampleTimes.length >= 2) {
+            const span = (sampleTimes[sampleTimes.length - 1] - sampleTimes[0]) / 1000;
+            if (span > 0) hz = (sampleTimes.length - 1) / span;
+          }
+          const lat = d.latency_ms != null ? `${d.latency_ms}ms` : "--ms";
+          els.perfTag.textContent = `${hz.toFixed(1)}Hz · ${lat}`;
+        }
+      }
+
+      function renderLoop() {
+        // Ultra-snappy 0.65 factor so VFD blocks track blips almost instantaneously
+        barRpm += (targetRpm - barRpm) * 0.65;
+        barTps += (targetTps - barTps) * 0.65;
+
+        const litRpm = Math.round((barRpm / MAX_RPM) * TOTAL_RPM_SEGS);
+        const peakIdx = peakRpm > 0 ? Math.min(TOTAL_RPM_SEGS, Math.max(1, Math.round((peakRpm / MAX_RPM) * TOTAL_RPM_SEGS))) - 1 : -1;
+
+        for (let i = 0; i < TOTAL_RPM_SEGS; i++) {
+          const segRpm = (i + 1) * (MAX_RPM / TOTAL_RPM_SEGS);
+          const isLit = i < litRpm;
+          const isPeak = i === peakIdx && peakIdx >= litRpm;
+          let col;
+          if (isPeak) col = segRpm >= REDLINE ? "#ff3319" : "#ffae00";
+          else if (!isLit) col = segRpm >= REDLINE ? "#281210" : segRpm >= SHIFT_WARN ? "#241c0c" : "#141d14";
+          else col = segRpm >= REDLINE ? "#ff3319" : segRpm >= SHIFT_WARN ? "#ffae00" : "#7eff55";
+          rpmSegEls[i].setAttribute("fill", col);
+        }
+
+        const litTps = Math.round((barTps / 100) * TOTAL_TPS_SEGS);
+        for (let i = 0; i < TOTAL_TPS_SEGS; i++) {
+          tpsSegEls[i].setAttribute("fill", i < litTps ? (i >= 16 ? "#ff3319" : "#ffae00") : "#211a0b");
+        }
+
+        for (let k = 0; k <= 8; k++) {
+          const active = (barRpm / 1000) >= (k - 0.15);
+          scaleNumEls[k].setAttribute("fill",
+            k >= 6 ? (active ? "#ff3319" : "#7a281e") :
+            k === 5 ? (active ? "#ffae00" : "#7a5612") :
+            (active ? "#7eff55" : "#476942")
+          );
+        }
+
+        drawSparkline();
+        requestAnimationFrame(renderLoop);
+      }
+
+      function drawSparkline() {
+        const c = els.sparkCanvas;
+        const rect = c.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.floor(rect.width * dpr));
+        const h = Math.max(1, Math.floor(rect.height * dpr));
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        const ctx = c.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+        if (history.length < 2) return;
+        const now = Date.now(), win = 30000;
+        ctx.strokeStyle = "#7eff55";
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.beginPath();
+        history.forEach((p, idx) => {
+          const x = Math.max(0, Math.min(1, 1 - (now - p.t) / win)) * w;
+          const y = h - Math.max(0.06, Math.min(0.94, p.rpm / MAX_RPM)) * h;
+          if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+
+      // --- Calibration, Rev-Blip Finder & Byte Grid ---
+      function updateByteGrid(bytes) {
+        if (!els.calDrawer.getAttribute("data-open") || els.calDrawer.getAttribute("data-open") !== "true") {
+          prevBytes = bytes.slice();
+          return;
+        }
+        if (els.byteGrid.children.length !== bytes.length) {
+          els.byteGrid.innerHTML = "";
+          bytes.forEach((_, i) => {
+            const cell = document.createElement("div");
+            cell.className = "byte-cell";
+            cell.innerHTML = `<div class="byte-idx">B${i}</div><div class="byte-hex">--</div><div class="byte-dec">--</div>`;
+            els.byteGrid.appendChild(cell);
+          });
+        }
+        bytes.forEach((v, i) => {
+          const cell = els.byteGrid.children[i];
+          const changed = prevBytes[i] !== undefined && prevBytes[i] !== v;
+          cell.setAttribute("data-changed", String(changed));
+          cell.setAttribute("data-empty", String(v === 0xFF));
+          cell.children[1].textContent = v.toString(16).toUpperCase().padStart(2, "0");
+          cell.children[2].textContent = String(v);
+        });
+        prevBytes = bytes.slice();
+      }
+
+      function recordRevSample(bytes) {
+        if (!revCapturing) return;
+        for (let i = 0; i < bytes.length; i++) {
+          const v = bytes[i];
+          if (v === 0xFF) continue;
+          if (!revStatsU8[i]) revStatsU8[i] = { min: v, max: v };
+          revStatsU8[i].min = Math.min(revStatsU8[i].min, v);
+          revStatsU8[i].max = Math.max(revStatsU8[i].max, v);
+          if (i + 1 < bytes.length && bytes[i + 1] !== 0xFF) {
+            const u = (v << 8) | bytes[i + 1];
+            if (!revStatsU16[i]) revStatsU16[i] = { min: u, max: u };
+            revStatsU16[i].min = Math.min(revStatsU16[i].min, u);
+            revStatsU16[i].max = Math.max(revStatsU16[i].max, u);
+          }
+        }
+      }
+
+      async function pushCalibration(cal) {
         activeCal = { ...cal };
         try {
           const res = await fetch("/api/calibration", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              idx: cal.idx,
-              width: cal.width,
-              scale: cal.scale,
-              label: cal.label,
-            }),
+            body: JSON.stringify(cal),
           });
-          if (res.ok) {
-            els.calSyncStatus.textContent = `Saved & synced to /watch & T500 (${cal.label})`;
-          }
-        } catch (err) {
-          console.error("Failed to sync calibration:", err);
-        }
+          if (res.ok) els.calSyncStatus.textContent = `Saved & synced (${cal.label})`;
+        } catch (_) {}
       }
 
-      async function loadCalibrationFromServer() {
+      async function loadCalibration() {
         try {
           const res = await fetch("/api/calibration");
           if (!res.ok) return;
           const cal = await res.json();
           if (cal && typeof cal.scale === "number") {
             activeCal = cal;
-            // Match preset or custom
-            const matchedKey = Object.keys(PRESETS).find(
-              k => PRESETS[k].idx === cal.idx && PRESETS[k].width === cal.width && Math.abs(PRESETS[k].scale - cal.scale) < 1e-4
+            const match = Object.keys(PRESETS).find(k =>
+              PRESETS[k].idx === cal.idx && PRESETS[k].width === cal.width && Math.abs(PRESETS[k].scale - cal.scale) < 1e-4
             );
-            if (matchedKey) {
-              els.presetSelect.value = matchedKey;
+            if (match) {
+              els.presetSelect.value = match;
               els.customControls.style.display = "none";
             } else {
               els.presetSelect.value = "custom";
@@ -819,36 +1063,44 @@
         } catch (_) {}
       }
 
+      els.drawerBtn.addEventListener("click", () => {
+        const open = els.calDrawer.getAttribute("data-open") === "true";
+        els.calDrawer.setAttribute("data-open", String(!open));
+      });
+      els.closeDrawerBtn.addEventListener("click", () => els.calDrawer.setAttribute("data-open", "false"));
+      window.addEventListener("keydown", e => { if (e.key === "Escape") els.calDrawer.setAttribute("data-open", "false"); });
+
+      els.resetPeakBtn.addEventListener("click", () => {
+        minRpm = Infinity; peakRpm = 0;
+        els.peakSvgVal.textContent = "▲----";
+      });
+
       els.presetSelect.addEventListener("change", () => {
-        const key = els.presetSelect.value;
-        if (key === "custom") {
+        const k = els.presetSelect.value;
+        if (k === "custom") {
           els.customControls.style.display = "inline-flex";
-          const cal = {
+          pushCalibration({
             idx: Math.max(0, Math.min(31, Number(els.customIdx.value) || 0)),
             width: Number(els.customWidth.value) === 1 ? 1 : 2,
             scale: Number(els.customScale.value) || 0.4375,
             label: `B[${els.customIdx.value}] × ${els.customScale.value}`,
-          };
-          pushCalibrationToServer(cal);
+          });
         } else {
           els.customControls.style.display = "none";
-          pushCalibrationToServer(PRESETS[key]);
+          pushCalibration(PRESETS[k]);
         }
-        minRpm = Infinity;
-        peakRpm = 0;
+        minRpm = Infinity; peakRpm = 0;
       });
 
       [els.customIdx, els.customWidth, els.customScale].forEach(el => {
         el.addEventListener("change", () => {
-          const cal = {
+          pushCalibration({
             idx: Math.max(0, Math.min(31, Number(els.customIdx.value) || 0)),
             width: Number(els.customWidth.value) === 1 ? 1 : 2,
             scale: Number(els.customScale.value) || 0.4375,
             label: `B[${els.customIdx.value}] × ${els.customScale.value}`,
-          };
-          pushCalibrationToServer(cal);
-          minRpm = Infinity;
-          peakRpm = 0;
+          });
+          minRpm = Infinity; peakRpm = 0;
         });
       });
 
@@ -858,375 +1110,72 @@
           els.calSyncStatus.textContent = "Wait for live ECU data before locking scale.";
           return;
         }
-        const newScale = +(dashRpm / latestRaw).toFixed(4);
-        const cal = {
-          idx: activeCal.idx,
-          width: activeCal.width,
-          scale: newScale,
-          label: `Swift Matched (${activeCal.width === 2 ? "u16" : "u8"}[${activeCal.idx}] × ${newScale})`,
-        };
+        const s = +(dashRpm / latestRaw).toFixed(4);
+        const cal = { idx: activeCal.idx, width: activeCal.width, scale: s, label: `Swift Matched (${activeCal.width === 2 ? "u16" : "u8"}[${activeCal.idx}] × ${s})` };
         els.presetSelect.value = "custom";
         els.customControls.style.display = "inline-flex";
         els.customIdx.value = String(cal.idx);
         els.customWidth.value = String(cal.width);
         els.customScale.value = String(cal.scale);
-        minRpm = Infinity;
-        peakRpm = 0;
-        pushCalibrationToServer(cal);
-      });
-
-      els.resetPeakBtn.addEventListener("click", () => {
-        minRpm = Infinity;
-        peakRpm = 0;
-        els.minRpm.textContent = "--";
-        els.peakRpm.textContent = "--";
+        minRpm = Infinity; peakRpm = 0;
+        pushCalibration(cal);
       });
 
       els.revFinderBtn.addEventListener("click", () => {
         if (!revCapturing) {
           revCapturing = true;
-          revStatsU8 = {};
-          revStatsU16 = {};
-          els.revFinderBtn.textContent = "Stop & Analyze Rev";
-          els.revFinderBtn.classList.remove("btn-primary");
-          els.revFinderBtn.classList.add("btn-active");
-          els.revResults.setAttribute("data-visible", "true");
-          els.revStatusText.textContent = "Recording... Rev your Swift 1.2 gently to ~2500–3000 RPM, return to idle, then click Stop.";
-          els.revCandidateList.innerHTML = "";
+          revStatsU8 = {}; revStatsU16 = {};
+          els.revFinderBtn.textContent = "STOP & ANALYZE";
+          els.revCandidateList.innerHTML = `<div class="meta-line">Recording... Rev gently to ~2500 RPM, return to idle, then click STOP.</div>`;
         } else {
           revCapturing = false;
-          els.revFinderBtn.textContent = "Rev-Blip Auto-Finder";
-          els.revFinderBtn.classList.remove("btn-active");
-          els.revFinderBtn.classList.add("btn-primary");
-          renderRevAnalysis();
+          els.revFinderBtn.textContent = "REV-BLIP FINDER";
+          const cands = [];
+          Object.entries(revStatsU16).forEach(([idx, st]) => {
+            const span = st.max - st.min;
+            if (span >= 120 && st.min > 50) cands.push({ idx: Number(idx), width: 2, span, min: st.min, max: st.max, scale: +(750 / st.min).toFixed(4) });
+          });
+          Object.entries(revStatsU8).forEach(([idx, st]) => {
+            const span = st.max - st.min;
+            if (span >= 15 && st.min > 5) cands.push({ idx: Number(idx), width: 1, span, min: st.min, max: st.max, scale: +(750 / st.min).toFixed(4) });
+          });
+          cands.sort((a, b) => b.span - a.span);
+          els.revCandidateList.innerHTML = "";
+          if (!cands.length) {
+            els.revCandidateList.innerHTML = `<div class="meta-line">No strong rev swing detected.</div>`;
+            return;
+          }
+          cands.slice(0, 5).forEach(c => {
+            const row = document.createElement("div");
+            row.className = "rev-item";
+            row.innerHTML = `<span>${c.width === 2 ? "u16" : "u8"}[${c.idx}] range ${c.min}→${c.max} (Δ${c.span}) · est ×${c.scale}</span>`;
+            const b = document.createElement("button");
+            b.className = "hw-btn"; b.textContent = "USE";
+            b.onclick = () => {
+              els.presetSelect.value = "custom";
+              els.customControls.style.display = "inline-flex";
+              els.customIdx.value = String(c.idx);
+              els.customWidth.value = String(c.width);
+              els.customScale.value = String(c.scale);
+              pushCalibration({ idx: c.idx, width: c.width, scale: c.scale, label: `Auto ${c.width === 2 ? "u16" : "u8"}[${c.idx}] × ${c.scale}` });
+            };
+            row.appendChild(b);
+            els.revCandidateList.appendChild(row);
+          });
         }
       });
 
-      function recordRevSample(bytes) {
-        if (!revCapturing || !bytes) return;
-        for (let i = 0; i < bytes.length; i++) {
-          const v = bytes[i];
-          if (v === 0xFF) continue;
-          if (!revStatsU8[i]) revStatsU8[i] = { min: v, max: v };
-          else {
-            revStatsU8[i].min = Math.min(revStatsU8[i].min, v);
-            revStatsU8[i].max = Math.max(revStatsU8[i].max, v);
-          }
-        }
-        for (let i = 0; i < bytes.length - 1; i++) {
-          if (bytes[i] === 0xFF || bytes[i + 1] === 0xFF) continue;
-          const v = (bytes[i] << 8) | bytes[i + 1];
-          if (!revStatsU16[i]) revStatsU16[i] = { min: v, max: v };
-          else {
-            revStatsU16[i].min = Math.min(revStatsU16[i].min, v);
-            revStatsU16[i].max = Math.max(revStatsU16[i].max, v);
-          }
-        }
-      }
-
-      function renderRevAnalysis() {
-        const candidates = [];
-        for (const [idxStr, st] of Object.entries(revStatsU16)) {
-          const delta = st.max - st.min;
-          if (delta > 10) {
-            const ratio = st.min > 0 ? st.max / st.min : 0;
-            candidates.push({ type: "16-bit", width: 2, idx: Number(idxStr), min: st.min, max: st.max, delta, ratio });
-          }
-        }
-        for (const [idxStr, st] of Object.entries(revStatsU8)) {
-          const delta = st.max - st.min;
-          if (delta >= 4) {
-            const ratio = st.min > 0 ? st.max / st.min : 0;
-            candidates.push({ type: "8-bit", width: 1, idx: Number(idxStr), min: st.min, max: st.max, delta, ratio });
-          }
-        }
-        candidates.sort((a, b) => b.ratio - a.ratio || b.delta - a.delta);
-        els.revCandidateList.innerHTML = "";
-        if (!candidates.length) {
-          els.revStatusText.textContent = "No big spike detected. Try revving to ~2500–3000 RPM while recording.";
-          return;
-        }
-        els.revStatusText.textContent = "Top channels that spiked during your rev-blip (calibrated to 750 RPM warm idle):";
-        candidates.slice(0, 5).forEach(c => {
-          const row = document.createElement("div");
-          row.className = "rev-candidate";
-          const suggestedScale = c.min > 0 ? +(750 / c.min).toFixed(4) : 1;
-          const info = document.createElement("span");
-          info.textContent = `${c.type} [${c.idx}${c.width === 2 ? ".." + (c.idx + 1) : ""}]: ${c.min} → ${c.max} (Δ${c.delta}, ${c.ratio.toFixed(2)}×)`;
-          const btn = document.createElement("button");
-          btn.className = "btn btn-primary";
-          btn.type = "button";
-          btn.textContent = `Use (×${suggestedScale})`;
-          btn.addEventListener("click", () => {
-            els.presetSelect.value = "custom";
-            els.customControls.style.display = "inline-flex";
-            els.customIdx.value = String(c.idx);
-            els.customWidth.value = String(c.width);
-            els.customScale.value = String(suggestedScale);
-            minRpm = Infinity;
-            peakRpm = 0;
-            pushCalibrationToServer({
-              idx: c.idx,
-              width: c.width,
-              scale: suggestedScale,
-              label: `Swift ${c.type}[${c.idx}] × ${suggestedScale}`,
-            });
-          });
-          row.append(info, btn);
-          els.revCandidateList.appendChild(row);
-        });
-      }
-
-      function updateByteGrid(bytes) {
-        if (!bytes || !bytes.length) return;
-        if (els.byteGrid.children.length !== bytes.length) {
-          els.byteGrid.innerHTML = "";
-          for (let i = 0; i < bytes.length; i++) {
-            const cell = document.createElement("div");
-            cell.className = "byte-cell";
-            cell.innerHTML = `<div class="byte-idx">B${i}</div><div class="byte-hex">--</div><div class="byte-dec">--</div>`;
-            els.byteGrid.appendChild(cell);
-          }
-        }
-        for (let i = 0; i < bytes.length; i++) {
-          const cell = els.byteGrid.children[i];
-          const v = bytes[i];
-          const changed = prevBytes.length === bytes.length && prevBytes[i] !== v;
-          cell.setAttribute("data-empty", v === 0xFF ? "true" : "false");
-          cell.setAttribute("data-changed", changed ? "true" : "false");
-          cell.children[1].textContent = v.toString(16).toUpperCase().padStart(2, "0");
-          cell.children[2].textContent = String(v);
-        }
-        prevBytes = bytes.slice();
-      }
-
-      function handleTelemetry(d) {
-        latestPayload = d;
-        const now = Date.now();
-
-        if (d.connected) {
-          els.connPill.setAttribute("data-state", "live");
-          els.connText.textContent = d.mode === "obd" ? "OBD-II Live" : "KWP2000-CAN Live";
-        } else {
-          els.connPill.setAttribute("data-state", "error");
-          els.connText.textContent = d.error ? "Reconnecting..." : "Disconnected";
-        }
-
-        els.vehicleBanner.textContent = [
-          d.vin || "VIN: --",
-          d.ecu_software || d.protocol || "--",
-          d.port || "--",
-        ].join("  •  ");
-
-        if (d.voltage !== null && d.voltage !== undefined) {
-          els.voltVal.textContent = `${Number(d.voltage).toFixed(1)} V`;
-          els.voltVal.style.color = d.voltage >= 13.0 ? "var(--accent-emerald)" : d.voltage >= 12.0 ? "var(--accent-amber)" : "var(--accent-red)";
-          els.voltSub.textContent = d.voltage >= 13.0 ? "Alternator charging" : "Engine off / resting";
-        }
-
-        if (d.dtc_count !== null && d.dtc_count !== undefined) {
-          els.dtcVal.textContent = d.dtc_count === 0 ? "0 Clear" : `${d.dtc_count} Active`;
-          els.dtcVal.style.color = d.dtc_count === 0 ? "var(--accent-emerald)" : "var(--accent-red)";
-        }
-
-        let rpm = Number(d.rpm) || 0;
-        if (d.mode === "obd") {
-          els.rpmSourceBadge.textContent = "OBD-II Mode 01 (010C)";
-          els.kwpCalBar.style.display = "none";
-          if (d.coolant_c !== null && d.coolant_c !== undefined) {
-            els.temp18Val.textContent = `${d.coolant_c} °C`;
-            els.temp18Sub.textContent = "OBD-II PID 0105";
-          }
-        } else if (d.kwp_bytes && d.kwp_bytes.length) {
-          els.kwpCalBar.style.display = "flex";
-          const bytes = d.kwp_bytes;
-          const idx = activeCal.idx;
-          if (bytes.length > idx + activeCal.width - 1) {
-            latestRaw = activeCal.width === 2 ? ((bytes[idx] << 8) | bytes[idx + 1]) : bytes[idx];
-            rpm = Math.min(MAX_RPM, Math.round(latestRaw * activeCal.scale));
-          }
-          els.rpmSourceBadge.textContent = activeCal.label;
-          els.rawChannelReadout.firstElementChild.textContent = `raw: ${latestRaw} (0x${(latestRaw ?? 0).toString(16).toUpperCase()}) • scale ×${activeCal.scale}`;
-
-          if (bytes.length > 18 && bytes[18] !== 0xFF) {
-            els.temp18Val.textContent = `${bytes[18] - 40} °C`;
-            els.temp18Sub.textContent = `0x${bytes[18].toString(16).toUpperCase()} (${bytes[18]}) − 40`;
-          }
-          if (bytes.length > 17 && bytes[17] !== 0xFF) {
-            els.b17Val.textContent = `${bytes[17]}`;
-            els.b17Sub.textContent = `0x${bytes[17].toString(16).toUpperCase()} (A−40 = ${bytes[17] - 40} °C)`;
-          }
-          if (bytes.length > 21 && bytes[21] !== 0xFF) {
-            els.b21Val.textContent = `${bytes[21]}`;
-            els.b21Sub.textContent = `0x${bytes[21].toString(16).toUpperCase()} (A−40 = ${bytes[21] - 40} °C)`;
-          }
-          updateByteGrid(bytes);
-          recordRevSample(bytes);
-        }
-
-        if (d.connected) {
-          targetRpm = rpm;
-          if (rpm > 0) {
-            minRpm = Math.min(minRpm, rpm);
-            peakRpm = Math.max(peakRpm, rpm);
-            els.minRpm.textContent = String(minRpm);
-            els.peakRpm.textContent = String(peakRpm);
-          }
-
-          history.push({ t: now, rpm });
-          const cutoff = now - 60000;
-          while (history.length && history[0].t < cutoff) history.shift();
-
-          const recent10s = history.filter(p => p.t >= now - 10000);
-          if (recent10s.length) {
-            const avg = Math.round(recent10s.reduce((s, p) => s + p.rpm, 0) / recent10s.length);
-            els.avgRpm.textContent = String(avg);
-          }
-
-          sampleTimes.push(now);
-          while (sampleTimes.length && sampleTimes[0] < now - 3000) sampleTimes.shift();
-          if (sampleTimes.length >= 2) {
-            const spanSec = (sampleTimes[sampleTimes.length - 1] - sampleTimes[0]) / 1000;
-            if (spanSec > 0) els.hzText.textContent = `${((sampleTimes.length - 1) / spanSec).toFixed(1)} Hz`;
-          }
-        }
-      }
-
-      function renderLoop() {
-        displayRpm += (targetRpm - displayRpm) * 0.25;
-        const shown = Math.round(displayRpm);
-
-        els.rpmNumber.textContent = shown.toLocaleString();
-        let zone = "normal";
-        let label = "RPM • SWIFT 1.2";
-        if (shown >= REDLINE_RPM) {
-          zone = "redline";
-          label = shown >= REV_LIMIT_RPM ? "REV LIMITER!" : "REDLINE • SHIFT!";
-        } else if (shown >= SHIFT_WARN_RPM) {
-          zone = "shift";
-          label = "SHIFT ZONE";
-        } else if (shown >= IDLE_MIN && shown <= IDLE_MAX) {
-          zone = "idle";
-          label = "RPM • WARM IDLE";
-        }
-        els.rpmNumber.setAttribute("data-zone", zone);
-        els.rpmZoneLabel.textContent = label;
-
-        const angle = rpmToAngle(displayRpm);
-        els.needleGroup.setAttribute("transform", `rotate(${angle.toFixed(2)} ${CX} ${CY})`);
-        els.valueArc.setAttribute("d", describeArc(START_ANGLE, Math.max(START_ANGLE + 0.5, angle), R));
-
-        drawChart();
-        requestAnimationFrame(renderLoop);
-      }
-
-      function drawChart() {
-        const canvas = els.canvas;
-        const rect = canvas.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
-        const w = Math.max(1, Math.floor(rect.width * dpr));
-        const h = Math.max(1, Math.floor(rect.height * dpr));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        const ctx = canvas.getContext("2d");
-        ctx.clearRect(0, 0, w, h);
-
-        const padL = 48 * dpr, padR = 14 * dpr, padT = 16 * dpr, padB = 26 * dpr;
-        const plotW = w - padL - padR;
-        const plotH = h - padT - padB;
-        if (plotW <= 10 || plotH <= 10) return;
-
-        const maxObserved = history.reduce((m, p) => Math.max(m, p.rpm), 1500);
-        const yMax = Math.min(MAX_RPM, Math.max(2000, Math.ceil((maxObserved + 400) / 1000) * 1000));
-
-        ctx.font = `${11 * dpr}px ${getComputedStyle(document.documentElement).getPropertyValue("--font-mono")}`;
-        ctx.textAlign = "right";
-        ctx.textBaseline = "middle";
-        for (let i = 0; i <= 4; i++) {
-          const val = (yMax / 4) * i;
-          const y = padT + plotH - (val / yMax) * plotH;
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
-          ctx.lineWidth = 1 * dpr;
-          ctx.beginPath();
-          ctx.moveTo(padL, y);
-          ctx.lineTo(w - padR, y);
-          ctx.stroke();
-          ctx.fillStyle = "#64748b";
-          ctx.fillText(String(Math.round(val)), padL - 8 * dpr, y);
-        }
-
-        // Swift 1.2 Idle Reference Band (650-800 RPM)
-        const yIdleTop = padT + plotH - (IDLE_MAX / yMax) * plotH;
-        const yIdleBot = padT + plotH - (IDLE_MIN / yMax) * plotH;
-        ctx.fillStyle = "rgba(16, 185, 129, 0.08)";
-        ctx.fillRect(padL, yIdleTop, plotW, Math.max(2 * dpr, yIdleBot - yIdleTop));
-
-        if (history.length < 2) return;
-        const now = Date.now();
-        const windowMs = 60000;
-
-        const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-        grad.addColorStop(0, "rgba(34, 211, 238, 0.34)");
-        grad.addColorStop(1, "rgba(34, 211, 238, 0.0)");
-
-        ctx.beginPath();
-        let firstX = padL;
-        history.forEach((p, idx) => {
-          const x = padL + Math.max(0, Math.min(1, 1 - (now - p.t) / windowMs)) * plotW;
-          const y = padT + plotH - Math.max(0, Math.min(1, p.rpm / yMax)) * plotH;
-          if (idx === 0) { firstX = x; ctx.moveTo(x, y); }
-          else ctx.lineTo(x, y);
-        });
-        const lastPt = history[history.length - 1];
-        const lastX = padL + Math.max(0, Math.min(1, 1 - (now - lastPt.t) / windowMs)) * plotW;
-        const lastY = padT + plotH - Math.max(0, Math.min(1, lastPt.rpm / yMax)) * plotH;
-
-        ctx.lineTo(lastX, padT + plotH);
-        ctx.lineTo(firstX, padT + plotH);
-        ctx.closePath();
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        ctx.beginPath();
-        history.forEach((p, idx) => {
-          const x = padL + Math.max(0, Math.min(1, 1 - (now - p.t) / windowMs)) * plotW;
-          const y = padT + plotH - Math.max(0, Math.min(1, p.rpm / yMax)) * plotH;
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.strokeStyle = "#22d3ee";
-        ctx.lineWidth = 2.4 * dpr;
-        ctx.lineJoin = "round";
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(lastX, lastY, 4.5 * dpr, 0, Math.PI * 2);
-        ctx.fillStyle = "#f8fafc";
-        ctx.fill();
-        ctx.strokeStyle = "#22d3ee";
-        ctx.lineWidth = 2 * dpr;
-        ctx.stroke();
-      }
-
       function connectStream() {
         const es = new EventSource("/events");
-        es.onmessage = (ev) => {
-          try {
-            handleTelemetry(JSON.parse(ev.data));
-          } catch (e) {
-            console.error("Bad SSE frame:", e);
-          }
-        };
+        es.onmessage = ev => { try { handleTelemetry(JSON.parse(ev.data)); } catch (_) {} };
         es.onerror = () => {
-          els.connPill.setAttribute("data-state", "error");
-          els.connText.textContent = "Stream reconnecting...";
+          els.bezelStrip.setAttribute("data-state", "error");
+          els.modeTag.textContent = "RETRY";
         };
       }
 
-      initGauge();
-      loadCalibrationFromServer().finally(connectStream);
+      initCluster();
+      loadCalibration().finally(connectStream);
       requestAnimationFrame(renderLoop);
     })();
   </script>

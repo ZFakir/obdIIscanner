@@ -150,7 +150,7 @@ def send_at_lines(ser: serial.Serial, cmd: str, timeout: float = 3.0) -> list[st
             if b">" in data:
                 break
         else:
-            time.sleep(0.03)
+            time.sleep(0.002)
 
     raw = b"".join(chunks).decode("ascii", errors="replace")
     lines = [

@@ -1,5 +1,8 @@
 package com.swift.obd
 
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -8,24 +11,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -37,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -53,32 +52,46 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val BgCanvas = Color(0xFF090C12)
-private val BgSurface = Color(0xFF111622)
-private val BgElevated = Color(0xFF171E2E)
-private val BorderSubtle = Color(0x2694A3B8)
-private val TextPrimary = Color(0xFFF1F5F9)
-private val TextSecondary = Color(0xFF94A3B8)
-private val TextMuted = Color(0xFF64748B)
-private val AccentCyan = Color(0xFF22D3EE)
-private val AccentBlue = Color(0xFF3B82F6)
-private val AccentEmerald = Color(0xFF10B981)
-private val AccentAmber = Color(0xFFF59E0B)
-private val AccentRed = Color(0xFFEF4444)
+// 1980s Citroën BX Digit / CX Series 2 Dichroic LCD & VFD Palette
+private val BinnacleChassis = Color(0xFF0A0C09)
+private val GlassRecess = Color(0xFF050805)
+private val BezelTrim = Color(0xFF232C21)
+private val LcdHairline = Color(0xFF1E2D1E)
+private val LcdGhost = Color(0xFF141D14)
+private val LcdGhostAmber = Color(0xFF211A0B)
+private val PhosphorGreen = Color(0xFF7EFF55)
+private val PhosphorSoft = Color(0xFF56C93E)
+private val PhosphorDim = Color(0xFF476942)
+private val FrenchAmber = Color(0xFFFFAE00)
+private val AmberDim = Color(0xFF7A5612)
+private val AlertVermilion = Color(0xFFFF3319)
+private val ColdIce = Color(0xFF5CD6FF)
+
+private val ChamferOuter = CutCornerShape(10.dp)
+private val ChamferSmall = CutCornerShape(5.dp)
 
 @Composable
 fun DashboardScreen(
@@ -102,22 +115,21 @@ fun DashboardScreen(
         ConnectionState.DEMO
     )
     val isRedline = state.rpm >= SwiftSpecs.REDLINE_RPM
-    val bgTint = if (isRedline) Color(0xFF1A090C) else BgCanvas
+    val outerBg = if (isRedline) Color(0xFF1A0705) else BinnacleChassis
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = bgTint
+        color = outerBg
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .systemBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Top bar
-            TopHeaderBar(
+            // Ultra-slim bezel hardware strip (mode LED, Hz/ms telemetry, BT & settings)
+            BezelControlStrip(
                 state = state,
                 isLive = isLive,
                 onOpenBluetooth = {
@@ -128,156 +140,38 @@ fun DashboardScreen(
                 onOpenSettings = { showCalibrationDialog = true }
             )
 
-            // Hero 2022 Suzuki Swift 1.2 Tachometer Card
-            TachometerCard(state = state)
-
-            // Row 1: Coolant Temp & Engine Temp
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Single unified retro Citroën binnacle fitting 100% on screen (zero scroll)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(ChamferOuter)
+                    .background(GlassRecess)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isRedline) AlertVermilion else BezelTrim,
+                        shape = ChamferOuter
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                val coolantColor = when {
-                    state.coolantTempC == null -> TextSecondary
-                    state.coolantTempC >= 102 -> AccentRed
-                    state.coolantTempC < 65 -> AccentBlue
-                    else -> AccentEmerald
-                }
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = "COOLANT TEMP",
-                    value = state.coolantTempC?.let { "$it °C" } ?: "-- °C",
-                    subtitle = state.tempSourceLabel,
-                    valueColor = coolantColor,
-                    progress = state.coolantTempC?.let { ((it - 40f) / 80f).coerceIn(0f, 1f) }
-                )
+                val isLandscape = maxWidth > maxHeight * 1.15f
 
-                val engColor = when {
-                    state.engineTempC == null -> TextSecondary
-                    state.engineTempC >= 108 -> AccentRed
-                    state.engineTempC < 65 -> AccentBlue
-                    else -> AccentCyan
-                }
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = "ENGINE TEMP",
-                    value = state.engineTempC?.let { "$it °C" } ?: "-- °C",
-                    subtitle = if (state.connectionState == ConnectionState.LIVE_KWP2000) "ECU 21 00 (B17)" else state.tempSourceLabel,
-                    valueColor = engColor,
-                    progress = state.engineTempC?.let { ((it - 40f) / 85f).coerceIn(0f, 1f) }
-                )
-            }
-
-            // Row 2: Throttle Position (full-width live bar)
-            ThrottleCard(state = state)
-
-            // Row 3: Fuel Consumption (L/h) & Fuel Economy (L/100km or km/L)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = "FUEL CONSUMPTION",
-                    value = state.fuelConsumptionLh?.let { "%.2f L/h".format(it) } ?: "-- L/h",
-                    subtitle = "Trip: %.2f L • ${state.fuelSourceLabel}".format(state.tripFuelLiters),
-                    valueColor = AccentAmber,
-                    progress = state.fuelConsumptionLh?.let { (it / 16.0).toFloat().coerceIn(0f, 1f) }
-                )
-
-                val econPrimary = if (preferKmPerL) {
-                    state.fuelEconomyKmPerL?.let { "%.1f km/L".format(it) } ?: "IDLE"
+                if (isLandscape) {
+                    LandscapeBinnacle(
+                        state = state,
+                        preferKmPerL = preferKmPerL,
+                        onToggleEconomyUnit = onToggleEconomyUnit,
+                        onResetTrip = onResetTrip
+                    )
                 } else {
-                    state.fuelEconomyL100km?.let { "%.1f L/100".format(it) } ?: "IDLE"
-                }
-                val econSecondary = if (preferKmPerL) {
-                    val avg = state.tripAvgKmPerL?.let { "Avg %.1f km/L".format(it) } ?: "Avg --"
-                    "$avg • ${state.speedKmh.toInt()} km/h"
-                } else {
-                    val avg = state.tripAvgL100km?.let { "Avg %.1f L/100".format(it) } ?: "Avg --"
-                    "$avg • ${state.speedKmh.toInt()} km/h"
-                }
-                MetricCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onToggleEconomyUnit() },
-                    title = if (preferKmPerL) "FUEL ECONOMY (km/L)" else "FUEL ECONOMY (L/100km)",
-                    value = econPrimary,
-                    subtitle = "$econSecondary (${state.speedSourceLabel})",
-                    valueColor = AccentEmerald,
-                    progress = null
-                )
-            }
-
-            // Row 4: Trip Summary + Battery Voltage & DTC Status
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val voltColor = when {
-                    state.voltage == null -> TextSecondary
-                    state.voltage >= 13.0 -> AccentEmerald
-                    state.voltage >= 12.0 -> AccentAmber
-                    else -> AccentRed
-                }
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = "BATTERY / ALT",
-                    value = state.voltage?.let { "%.1f V".format(it) } ?: "-- V",
-                    subtitle = if ((state.voltage ?: 0.0) >= 13.0) "Charging OK" else "Resting / Off",
-                    valueColor = voltColor,
-                    progress = null
-                )
-
-                val dtcText = when (state.dtcCount) {
-                    null -> "--"
-                    0 -> "0 Clear"
-                    else -> "${state.dtcCount} Faults"
-                }
-                val dtcColor = when (state.dtcCount) {
-                    null -> TextSecondary
-                    0 -> AccentEmerald
-                    else -> AccentRed
-                }
-                MetricCard(
-                    modifier = Modifier.weight(1f),
-                    title = "TRIP / FAULT CODES",
-                    value = dtcText,
-                    subtitle = "Dist: %.2f km • Tap tune to reset".format(state.tripDistanceKm),
-                    valueColor = dtcColor,
-                    progress = null
-                )
-            }
-
-            // Vehicle Identity Footer
-            if (state.vin.isNotEmpty() || state.ecuSoftware.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(BgSurface)
-                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
-                        .padding(12.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "VIN: ${state.vin.ifEmpty { "--" }}  •  ${state.protocolLabel}",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = "ECU: ${state.ecuSoftware.ifEmpty { "--" }}  •  ${"%.1f".format(state.sampleHz)} Hz",
-                            color = TextMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    PortraitBinnacle(
+                        state = state,
+                        preferKmPerL = preferKmPerL,
+                        onToggleEconomyUnit = onToggleEconomyUnit,
+                        onResetTrip = onResetTrip
+                    )
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 
@@ -318,362 +212,1145 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun TopHeaderBar(
+private fun BezelControlStrip(
     state: TelemetryState,
     isLive: Boolean,
     onOpenBluetooth: () -> Unit,
     onStartDemo: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val dotColor = when (state.connectionState) {
-        ConnectionState.LIVE_OBD, ConnectionState.LIVE_KWP2000 -> AccentEmerald
-        ConnectionState.DEMO -> AccentCyan
-        ConnectionState.CONNECTING -> AccentAmber
-        ConnectionState.ERROR -> AccentRed
-        ConnectionState.DISCONNECTED -> TextMuted
+    val ledColor = when (state.connectionState) {
+        ConnectionState.LIVE_OBD, ConnectionState.LIVE_KWP2000 -> PhosphorGreen
+        ConnectionState.DEMO -> FrenchAmber
+        ConnectionState.CONNECTING -> FrenchAmber
+        ConnectionState.ERROR -> AlertVermilion
+        ConnectionState.DISCONNECTED -> PhosphorDim
+    }
+    val modeCode = when (state.connectionState) {
+        ConnectionState.LIVE_KWP2000 -> "KWP"
+        ConnectionState.LIVE_OBD -> "OBD"
+        ConnectionState.DEMO -> "SIM"
+        ConnectionState.CONNECTING -> "SYNC"
+        ConnectionState.ERROR -> "ERR"
+        ConnectionState.DISCONNECTED -> "OFF"
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(BgSurface)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .height(34.dp)
+            .clip(ChamferSmall)
+            .background(Color(0xFF101410))
+            .border(1.dp, LcdHairline, ChamferSmall)
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 10.dp, height = 6.dp)
+                    .background(ledColor)
+            )
+            Text(
+                text = modeCode,
+                color = ledColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.sp
+            )
+            if (isLive) {
                 Text(
-                    text = "2022 Swift 1.2 OBD",
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    text = "${"%.1f".format(state.sampleHz)}Hz · ${state.latencyMs}ms",
+                    color = PhosphorDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+            } else {
+                Text(
+                    text = state.statusMessage,
+                    color = PhosphorDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = state.statusMessage,
-                color = TextSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!isLive) {
-                IconButton(onClick = onStartDemo) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Demo Mode", tint = AccentCyan)
+                IconButton(onClick = onStartDemo, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Demo",
+                        tint = FrenchAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
-            IconButton(onClick = onOpenBluetooth) {
+            IconButton(onClick = onOpenBluetooth, modifier = Modifier.size(30.dp)) {
                 Icon(
                     imageVector = if (isLive) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
-                    contentDescription = "Connect Bluetooth OBDII",
-                    tint = if (isLive) AccentEmerald else AccentCyan
+                    contentDescription = "Bluetooth",
+                    tint = if (isLive) PhosphorGreen else FrenchAmber,
+                    modifier = Modifier.size(17.dp)
                 )
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Default.Tune, contentDescription = "Calibration & Settings", tint = TextPrimary)
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = "Settings",
+                    tint = PhosphorSoft,
+                    modifier = Modifier.size(17.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TachometerCard(state: TelemetryState) {
-    val animatedRpm by animateFloatAsState(
-        targetValue = state.rpm.toFloat().coerceIn(0f, SwiftSpecs.MAX_RPM.toFloat()),
-        animationSpec = tween(durationMillis = 160),
-        label = "rpmAnim"
-    )
-
-    val zoneColor = when {
-        state.rpm >= SwiftSpecs.REDLINE_RPM -> AccentRed
-        state.rpm >= SwiftSpecs.SHIFT_WARN_RPM -> AccentAmber
-        state.rpm in SwiftSpecs.IDLE_MIN_RPM..SwiftSpecs.IDLE_MAX_RPM -> AccentEmerald
-        else -> AccentCyan
-    }
-    val zoneLabel = when {
-        state.rpm >= SwiftSpecs.REV_LIMIT_RPM -> "REV LIMITER!"
-        state.rpm >= SwiftSpecs.REDLINE_RPM -> "REDLINE • SHIFT!"
-        state.rpm >= SwiftSpecs.SHIFT_WARN_RPM -> "SHIFT ZONE"
-        state.rpm in SwiftSpecs.IDLE_MIN_RPM..SwiftSpecs.IDLE_MAX_RPM -> "WARM IDLE (K12M)"
-        else -> "RPM • 0–8000"
-    }
-
+private fun PortraitBinnacle(
+    state: TelemetryState,
+    preferKmPerL: Boolean,
+    onToggleEconomyUnit: () -> Unit,
+    onResetTrip: () -> Unit
+) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(BgSurface)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
+        // Unified Tachometer + Concentric Throttle Arc + Center 7-Segment Core + Flanking Wings
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .aspectRatio(1.32f),
-            contentAlignment = Alignment.BottomCenter
+                .fillMaxWidth()
+                .weight(1f)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val diameter = size.minDimension * 0.94f
-                val radius = diameter / 2f
-                val cx = size.width / 2f
-                val cy = size.height * 0.68f
-                val topLeft = Offset(cx - radius, cy - radius)
-                val arcSize = Size(diameter, diameter)
+            UnifiedTachometerFace(
+                state = state,
+                onResetTrip = onResetTrip,
+                modifier = Modifier.fillMaxSize()
+            )
 
-                val startDeg = 145f
-                val sweepTotal = 250f
-                val strokeW = 18.dp.toPx()
+            // Left lower cheek: Thermal segmented bars (Coolant + Engine)
+            ThermalWing(
+                state = state,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 2.dp, bottom = 4.dp)
+            )
 
-                fun rpmToSweep(rpmVal: Float): Float =
-                    (rpmVal / SwiftSpecs.MAX_RPM.toFloat()).coerceIn(0f, 1f) * sweepTotal
+            // Right lower cheek: Fuel economy + Fuel flow + TPS %
+            FuelWing(
+                state = state,
+                preferKmPerL = preferKmPerL,
+                onToggleEconomyUnit = onToggleEconomyUnit,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 2.dp, bottom = 4.dp)
+            )
+        }
 
-                // Base track
-                drawArc(
-                    color = Color(0xFF1E293B),
-                    startAngle = startDeg,
-                    sweepAngle = sweepTotal,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+        // Recessed hairline divider
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(LcdHairline)
+        )
+
+        // Bottom Citroën annunciator / telltale & trip odometer bar
+        AnnunciatorFooterStrip(
+            state = state,
+            preferKmPerL = preferKmPerL,
+            onToggleEconomyUnit = onToggleEconomyUnit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun LandscapeBinnacle(
+    state: TelemetryState,
+    preferKmPerL: Boolean,
+    onToggleEconomyUnit: () -> Unit,
+    onResetTrip: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left wing: Thermal segmented bars
+            ThermalWing(
+                state = state,
+                modifier = Modifier
+                    .width(96.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 6.dp)
+            )
+
+            // Center hero: Unified Segmented Tachometer + Concentric Throttle + 7-Seg Digital Core
+            UnifiedTachometerFace(
+                state = state,
+                onResetTrip = onResetTrip,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+
+            // Right wing: Fuel economy + Fuel flow + Throttle %
+            FuelWing(
+                state = state,
+                preferKmPerL = preferKmPerL,
+                onToggleEconomyUnit = onToggleEconomyUnit,
+                modifier = Modifier
+                    .width(106.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 6.dp)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(LcdHairline)
+        )
+
+        AnnunciatorFooterStrip(
+            state = state,
+            preferKmPerL = preferKmPerL,
+            onToggleEconomyUnit = onToggleEconomyUnit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 5.dp, bottom = 1.dp)
+        )
+    }
+}
+
+/**
+ * The centerpiece single-instrument tachometer:
+ * - Outer 40-segment stepped Citroën VFD RPM arc (0–8000, growing segment height, peak-hold marker, idle notch)
+ * - Inner 20-segment concentric French Amber Throttle (TPS) arc
+ * - Center 0ms-lag custom 7-segment LCD digital RPM + Speed + Peak readout
+ */
+@Composable
+private fun UnifiedTachometerFace(
+    state: TelemetryState,
+    onResetTrip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Crisp, low-latency 40ms linear smoothing for segments ONLY (numeric readout is 0ms instant)
+    val smoothRpm by animateFloatAsState(
+        targetValue = state.rpm.toFloat().coerceIn(0f, SwiftSpecs.MAX_RPM.toFloat()),
+        animationSpec = tween(durationMillis = 40, easing = LinearEasing),
+        label = "vfdRpm"
+    )
+    val smoothTps by animateFloatAsState(
+        targetValue = (state.throttlePct ?: 0.0).toFloat().coerceIn(0f, 100f),
+        animationSpec = tween(durationMillis = 35, easing = LinearEasing),
+        label = "vfdTps"
+    )
+
+    val rpmColor = when {
+        state.rpm >= SwiftSpecs.REDLINE_RPM -> AlertVermilion
+        state.rpm >= SwiftSpecs.SHIFT_WARN_RPM -> FrenchAmber
+        else -> PhosphorGreen
+    }
+
+    val scalePaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.MONOSPACE
+            isFakeBoldText = true
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        val dial = if (maxWidth < maxHeight) maxWidth else maxHeight
+        val rpmDigitH = (dial * 0.135f).coerceIn(26.dp, 46.dp)
+        val rpmDigitW = rpmDigitH * 0.56f
+        val rpmThick = (rpmDigitH * 0.105f).coerceIn(2.6.dp, 4.6.dp)
+        val spdDigitH = (dial * 0.075f).coerceIn(16.dp, 26.dp)
+        val spdDigitW = spdDigitH * 0.56f
+        val spdThick = (spdDigitH * 0.11f).coerceIn(1.8.dp, 2.8.dp)
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val minDim = min(size.width, size.height)
+            val cx = size.width / 2f
+            val cy = size.height * 0.51f
+            val outerR = minDim * 0.46f
+
+            val startDeg = 148f
+            val sweepTotal = 244f
+            val totalSegs = 40 // 200 RPM per block (0..8000)
+            val segStepDeg = sweepTotal / totalSegs
+            val gapDeg = 1.6f
+
+            val litCount = ((smoothRpm / SwiftSpecs.MAX_RPM.toFloat()) * totalSegs).roundToInt()
+                .coerceIn(0, totalSegs)
+            val peakSeg = if (state.peakRpm > 0) {
+                ((state.peakRpm.toFloat() / SwiftSpecs.MAX_RPM.toFloat()) * totalSegs).roundToInt()
+                    .coerceIn(1, totalSegs) - 1
+            } else -1
+
+            // Subtle smoked-glass concentric reticle rings
+            drawCircle(
+                color = LcdHairline.copy(alpha = 0.55f),
+                radius = outerR + 3.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.dp.toPx())
+            )
+
+            // 1. OUTER 40-SEGMENT STEPPED CITROËN VFD TACHOMETER RING
+            for (i in 0 until totalSegs) {
+                val segRpm = (i + 1) * (SwiftSpecs.MAX_RPM / totalSegs)
+                val progress = i.toFloat() / (totalSegs - 1).toFloat()
+
+                // BX Digit iconic stepped growth: segments grow taller as RPM climbs
+                val baseThick = minDim * 0.055f
+                val extraThick = minDim * 0.048f * progress
+                val rOut = outerR
+                val rIn = outerR - (baseThick + extraThick)
+
+                val a0 = startDeg + i * segStepDeg + gapDeg * 0.5f
+                val a1 = startDeg + (i + 1) * segStepDeg - gapDeg * 0.5f
+
+                val isLit = i < litCount
+                val isPeakHold = (i == peakSeg && peakSeg >= litCount)
+
+                val segColor = when {
+                    isPeakHold -> if (segRpm >= SwiftSpecs.REDLINE_RPM) AlertVermilion else FrenchAmber
+                    !isLit -> when {
+                        segRpm >= SwiftSpecs.REDLINE_RPM -> Color(0xFF281210)
+                        segRpm >= SwiftSpecs.SHIFT_WARN_RPM -> Color(0xFF241C0C)
+                        else -> LcdGhost
+                    }
+                    segRpm >= SwiftSpecs.REDLINE_RPM -> AlertVermilion
+                    segRpm >= SwiftSpecs.SHIFT_WARN_RPM -> FrenchAmber
+                    else -> PhosphorGreen
+                }
+
+                drawRadialTrapezoid(
+                    cx = cx,
+                    cy = cy,
+                    rInner = rIn,
+                    rOuter = rOut,
+                    startDeg = a0,
+                    endDeg = a1,
+                    color = segColor
                 )
 
-                // Swift 1.2 Idle Band (650 - 800 RPM)
-                drawArc(
-                    color = Color(0x6610B981),
-                    startAngle = startDeg + rpmToSweep(SwiftSpecs.IDLE_MIN_RPM.toFloat()),
-                    sweepAngle = rpmToSweep((SwiftSpecs.IDLE_MAX_RPM - SwiftSpecs.IDLE_MIN_RPM).toFloat()),
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Butt)
-                )
+                // Phosphor bloom halo on the active leading edge & redline segments
+                if (isLit && (i >= litCount - 2 || segRpm >= SwiftSpecs.REDLINE_RPM)) {
+                    drawRadialTrapezoid(
+                        cx = cx,
+                        cy = cy,
+                        rInner = rIn - 1.5.dp.toPx(),
+                        rOuter = rOut + 1.5.dp.toPx(),
+                        startDeg = a0,
+                        endDeg = a1,
+                        color = segColor.copy(alpha = 0.22f)
+                    )
+                }
+            }
 
-                // Shift Warning (5200 - 6000)
-                drawArc(
-                    color = Color(0x4DF59E0B),
-                    startAngle = startDeg + rpmToSweep(SwiftSpecs.SHIFT_WARN_RPM.toFloat()),
-                    sweepAngle = rpmToSweep((SwiftSpecs.REDLINE_RPM - SwiftSpecs.SHIFT_WARN_RPM).toFloat()),
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Butt)
-                )
+            // Swift 1.2 Idle Band bracket (650 - 800 RPM) on outer rim
+            val idleStart = startDeg + (SwiftSpecs.IDLE_MIN_RPM.toFloat() / SwiftSpecs.MAX_RPM) * sweepTotal
+            val idleSweep = ((SwiftSpecs.IDLE_MAX_RPM - SwiftSpecs.IDLE_MIN_RPM).toFloat() / SwiftSpecs.MAX_RPM) * sweepTotal
+            val idleR = outerR + 5.dp.toPx()
+            drawArc(
+                color = PhosphorSoft,
+                startAngle = idleStart,
+                sweepAngle = idleSweep,
+                useCenter = false,
+                topLeft = Offset(cx - idleR, cy - idleR),
+                size = Size(idleR * 2f, idleR * 2f),
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Butt)
+            )
 
-                // Redline (6000 - 8000)
-                drawArc(
-                    color = Color(0x66EF4444),
-                    startAngle = startDeg + rpmToSweep(SwiftSpecs.REDLINE_RPM.toFloat()),
-                    sweepAngle = rpmToSweep((SwiftSpecs.MAX_RPM - SwiftSpecs.REDLINE_RPM).toFloat()),
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Butt)
-                )
+            // 6200 RPM Rev-Limiter notch outside redline
+            val cutDeg = startDeg + (SwiftSpecs.REV_LIMIT_RPM.toFloat() / SwiftSpecs.MAX_RPM) * sweepTotal
+            val cutRad = cutDeg * PI / 180.0
+            drawLine(
+                color = AlertVermilion,
+                start = Offset(cx + ((outerR + 1.dp.toPx()) * cos(cutRad)).toFloat(), cy + ((outerR + 1.dp.toPx()) * sin(cutRad)).toFloat()),
+                end = Offset(cx + ((outerR + 8.dp.toPx()) * cos(cutRad)).toFloat(), cy + ((outerR + 8.dp.toPx()) * sin(cutRad)).toFloat()),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Butt
+            )
 
-                // Active RPM Arc
-                val activeSweep = rpmToSweep(animatedRpm).coerceAtLeast(1.5f)
-                drawArc(
-                    brush = Brush.horizontalGradient(
-                        listOf(AccentEmerald, AccentCyan, AccentBlue, AccentAmber, AccentRed)
-                    ),
-                    startAngle = startDeg,
-                    sweepAngle = activeSweep,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                )
+            // 2. INNER CONCENTRIC 20-SEGMENT THROTTLE (TPS) ARC
+            val tpsSegs = 20
+            val tpsStep = sweepTotal / tpsSegs
+            val tpsGap = 2.2f
+            val tpsLit = ((smoothTps / 100f) * tpsSegs).roundToInt().coerceIn(0, tpsSegs)
+            val tpsOuterR = outerR - minDim * 0.118f
+            val tpsInnerR = tpsOuterR - minDim * 0.022f
 
-                // Tick marks every 500 RPM
-                for (r in 0..SwiftSpecs.MAX_RPM step 500) {
-                    val isMajor = r % 1000 == 0
-                    val deg = startDeg + rpmToSweep(r.toFloat())
+            for (i in 0 until tpsSegs) {
+                val a0 = startDeg + i * tpsStep + tpsGap * 0.5f
+                val a1 = startDeg + (i + 1) * tpsStep - tpsGap * 0.5f
+                val isLit = i < tpsLit
+                val col = when {
+                    !isLit -> LcdGhostAmber
+                    i >= 16 -> AlertVermilion
+                    else -> FrenchAmber
+                }
+                drawRadialTrapezoid(
+                    cx = cx,
+                    cy = cy,
+                    rInner = tpsInnerR,
+                    rOuter = tpsOuterR,
+                    startDeg = a0,
+                    endDeg = a1,
+                    color = col
+                )
+            }
+
+            // 3. SCALE NUMERALS (0..8 x1000) INSIDE THE CONCENTRIC ARC
+            val numR = tpsInnerR - minDim * 0.048f
+            scalePaint.textSize = (minDim * 0.042f).coerceIn(18f, 44f)
+            drawIntoCanvas { canvas ->
+                for (k in 0..8) {
+                    val deg = startDeg + (k / 8f) * sweepTotal
                     val rad = deg * PI / 180.0
-                    val innerR = radius - strokeW * 0.55f
-                    val tickLen = if (isMajor) 14.dp.toPx() else 8.dp.toPx()
-                    val p1 = Offset(cx + (innerR * cos(rad)).toFloat(), cy + (innerR * sin(rad)).toFloat())
-                    val p2 = Offset(cx + ((innerR - tickLen) * cos(rad)).toFloat(), cy + ((innerR - tickLen) * sin(rad)).toFloat())
-                    drawLine(
-                        color = if (r >= SwiftSpecs.REDLINE_RPM) AccentRed else if (isMajor) Color(0xFFCBD5E1) else Color(0xFF475569),
-                        start = p1,
-                        end = p2,
-                        strokeWidth = if (isMajor) 2.5.dp.toPx() else 1.4.dp.toPx(),
-                        cap = StrokeCap.Round
+                    val nx = cx + (numR * cos(rad)).toFloat()
+                    val ny = cy + (numR * sin(rad)).toFloat() + scalePaint.textSize * 0.35f
+                    val isActiveNum = (smoothRpm / 1000f) >= (k - 0.15f)
+                    scalePaint.color = when {
+                        k >= 6 -> if (isActiveNum) AlertVermilion.toArgb() else Color(0xFF7A281E).toArgb()
+                        k == 5 -> if (isActiveNum) FrenchAmber.toArgb() else AmberDim.toArgb()
+                        else -> if (isActiveNum) PhosphorGreen.toArgb() else PhosphorDim.toArgb()
+                    }
+                    canvas.nativeCanvas.drawText(k.toString(), nx, ny, scalePaint)
+                }
+            }
+        }
+
+        // 4. CENTER DIGITAL 7-SEGMENT LCD CORE (0ms instant update)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(top = (dial * 0.035f).coerceIn(4.dp, 14.dp))
+        ) {
+            // Shift / Redline chevron annunciator bar
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val shiftLit = state.rpm >= SwiftSpecs.SHIFT_WARN_RPM
+                val redLit = state.rpm >= SwiftSpecs.REDLINE_RPM
+                for (idx in 0 until 5) {
+                    val barCol = when {
+                        redLit -> AlertVermilion
+                        shiftLit && idx in 1..3 -> FrenchAmber
+                        else -> LcdGhost
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .height(3.dp)
+                            .background(barCol)
+                    )
+                }
+            }
+
+            // Hero 4-digit 7-segment RPM readout (no animation delay!)
+            SevenSegmentNumber(
+                text = state.rpm.coerceIn(0, 9999).toString().padStart(4, ' '),
+                litColor = rpmColor,
+                ghostColor = LcdGhost,
+                digitHeight = rpmDigitH,
+                digitWidth = rpmDigitW,
+                segmentThickness = rpmThick,
+                spacing = (dial * 0.014f).coerceIn(3.dp, 5.dp)
+            )
+
+            // Crisp hairline separator inside central LCD window
+            Box(
+                modifier = Modifier
+                    .width((dial * 0.28f).coerceIn(68.dp, 108.dp))
+                    .height(1.dp)
+                    .background(LcdHairline)
+            )
+
+            // Nested Speed + Peak RPM inside the same dial center
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    SevenSegmentNumber(
+                        text = state.speedKmh.roundToInt().coerceIn(0, 299).toString().padStart(3, ' '),
+                        litColor = FrenchAmber,
+                        ghostColor = LcdGhostAmber,
+                        digitHeight = spdDigitH,
+                        digitWidth = spdDigitW,
+                        segmentThickness = spdThick,
+                        spacing = (dial * 0.008f).coerceIn(2.dp, 3.dp)
+                    )
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .background(
+                                    if (state.speedSourceLabel.contains("GPS") || state.speedSourceLabel == "OBD" || state.speedSourceLabel == "SIM")
+                                        PhosphorGreen else AmberDim
+                                )
+                        )
+                        Text(
+                            text = "km/h",
+                            color = AmberDim,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                // Peak RPM marker (tap to reset peaks & trip)
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.clickable { onResetTrip() }
+                ) {
+                    Text(
+                        text = "▲${if (state.peakRpm > 0) state.peakRpm else "----"}",
+                        color = if (state.peakRpm >= SwiftSpecs.REDLINE_RPM) AlertVermilion else PhosphorDim,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "×1",
+                        color = LcdHairline,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Left cheek of the binnacle:
+ * Vertical segmented Citroën thermal bargraph + ISO Coolant & Engine Temp symbols + numbers only.
+ */
+@Composable
+private fun ThermalWing(
+    state: TelemetryState,
+    modifier: Modifier = Modifier
+) {
+    val coolant = state.coolantTempC
+    val engine = state.engineTempC
+
+    val coolantColor = when {
+        coolant == null -> PhosphorDim
+        coolant >= 102 -> AlertVermilion
+        coolant < 65 -> ColdIce
+        else -> PhosphorGreen
+    }
+    val engineColor = when {
+        engine == null -> PhosphorDim
+        engine >= 108 -> AlertVermilion
+        engine < 65 -> ColdIce
+        else -> FrenchAmber
+    }
+    val coolantFill = coolant?.let { ((it - 40f) / 80f).coerceIn(0f, 1f) } ?: 0f
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.Bottom,
+        horizontalAlignment = Alignment.Start
+    ) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Classic Citroën vertical 8-segment thermal bar
+            VerticalLcdBar(
+                fill = coolantFill,
+                segments = 8,
+                lowColor = ColdIce,
+                midColor = PhosphorGreen,
+                highColor = AlertVermilion,
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(62.dp)
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Coolant temp: ISO thermometer-in-waves icon + numeric °
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    CoolantIsoIcon(color = coolantColor, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = coolant?.let { "${it}°" } ?: "--°",
+                        color = coolantColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
 
-                // Needle
-                val needleDeg = startDeg + rpmToSweep(animatedRpm)
-                val nRad = needleDeg * PI / 180.0
-                val tipR = radius - strokeW * 0.45f
-                val tip = Offset(cx + (tipR * cos(nRad)).toFloat(), cy + (tipR * sin(nRad)).toFloat())
-                drawLine(
-                    color = Color(0xFFF8FAFC),
-                    start = Offset(cx, cy),
-                    end = tip,
-                    strokeWidth = 3.5.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-                drawCircle(color = BgCanvas, radius = 9.dp.toPx(), center = Offset(cx, cy))
-                drawCircle(
-                    color = zoneColor,
-                    radius = 9.dp.toPx(),
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
+                // Engine / Oil temp: ISO oil/engine droplet icon + numeric °
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OilTempIsoIcon(color = engineColor, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = engine?.let { "${it}°" } ?: "--°",
+                        color = engineColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = state.rpm.toString(),
-                    color = zoneColor,
-                    fontSize = 44.sp,
-                    fontWeight = FontWeight.Black,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = zoneLabel,
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            MiniStat(Modifier.weight(1f), "MIN", if (state.minRpm > 0) "${state.minRpm}" else "--", TextPrimary)
-            MiniStat(Modifier.weight(1f), "PEAK", if (state.peakRpm > 0) "${state.peakRpm}" else "--", AccentAmber)
-            MiniStat(Modifier.weight(1f), "SPEED", "${state.speedKmh.toInt()} km/h", AccentCyan)
         }
     }
 }
 
+/**
+ * Right cheek of the binnacle:
+ * Fuel Economy (tap to toggle L/100 <-> km/L), Fuel Flow (L/h) with vertical segmented burn bar, and TPS %.
+ */
 @Composable
-private fun MiniStat(modifier: Modifier, label: String, value: String, color: Color) {
+private fun FuelWing(
+    state: TelemetryState,
+    preferKmPerL: Boolean,
+    onToggleEconomyUnit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val econVal = if (preferKmPerL) {
+        state.fuelEconomyKmPerL?.let { "%.1f".format(it) } ?: "--.-"
+    } else {
+        state.fuelEconomyL100km?.let { "%.1f".format(it) } ?: "--.-"
+    }
+    val econUnit = if (preferKmPerL) "km/L" else "L/100"
+    val fuelLh = state.fuelConsumptionLh
+    val fuelFill = fuelLh?.let { (it / 14.0).toFloat().coerceIn(0f, 1f) } ?: 0f
+    val tpsVal = state.throttlePct?.roundToInt()
+
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(BgElevated)
-            .padding(vertical = 8.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = modifier,
+        verticalArrangement = Arrangement.Bottom,
+        horizontalAlignment = Alignment.End
     ) {
-        Text(text = label, color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Text(text = value, color = color, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Fuel economy (tappable to switch L/100km <-> km/L)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.clickable { onToggleEconomyUnit() }
+                ) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = econVal,
+                            color = PhosphorGreen,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = econUnit,
+                            color = PhosphorDim,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    FuelPumpIsoIcon(color = PhosphorGreen, modifier = Modifier.size(16.dp))
+                }
+
+                // Instantaneous burn rate L/h
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = fuelLh?.let { "%.1f".format(it) } ?: "-.-",
+                        color = FrenchAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "L/h",
+                        color = AmberDim,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                // Throttle butterfly %
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = tpsVal?.let { "$it%" } ?: "--%",
+                        color = if ((tpsVal ?: 0) >= 80) AlertVermilion else FrenchAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    ThrottleIsoIcon(
+                        color = if ((tpsVal ?: 0) >= 80) AlertVermilion else FrenchAmber,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
+            // Vertical 8-segment fuel burn bargraph
+            VerticalLcdBar(
+                fill = fuelFill,
+                segments = 8,
+                lowColor = PhosphorGreen,
+                midColor = FrenchAmber,
+                highColor = AlertVermilion,
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(62.dp)
+            )
+        }
     }
 }
 
+/**
+ * Bottom integrated Citroën telltale & trip odometer bar (symbols + compact numbers only).
+ */
 @Composable
-private fun ThrottleCard(state: TelemetryState) {
-    val pct = state.throttlePct ?: 0.0
-    val barColor = when {
-        pct >= 75.0 -> AccentRed
-        pct >= 40.0 -> AccentAmber
-        else -> AccentCyan
+private fun AnnunciatorFooterStrip(
+    state: TelemetryState,
+    preferKmPerL: Boolean,
+    onToggleEconomyUnit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val voltColor = when {
+        state.voltage == null -> PhosphorDim
+        state.voltage >= 13.0 -> PhosphorGreen
+        state.voltage >= 12.0 -> FrenchAmber
+        else -> AlertVermilion
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(BgSurface)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    val dtcColor = when (state.dtcCount) {
+        null -> LcdGhost
+        0 -> PhosphorDim
+        else -> AlertVermilion
+    }
+    val avgStr = if (preferKmPerL) {
+        state.tripAvgKmPerL?.let { "⌀%.1f".format(it) } ?: "⌀--"
+    } else {
+        state.tripAvgL100km?.let { "⌀%.1f".format(it) } ?: "⌀--"
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Battery symbol + Voltage
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column {
-                Text("THROTTLE POSITION", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(state.throttleSourceLabel, color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-            }
+            BatteryIsoIcon(color = voltColor, modifier = Modifier.size(width = 18.dp, height = 13.dp))
             Text(
-                text = state.throttlePct?.let { "%.0f %%".format(it) } ?: "-- %",
-                color = barColor,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
+                text = state.voltage?.let { "%.1fV".format(it) } ?: "--.-V",
+                color = voltColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
             )
         }
-        LinearProgressIndicator(
-            progress = { (pct / 100.0).toFloat().coerceIn(0f, 1f) },
+
+        // MIL / Check Engine symbol + DTC count
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            CheckEngineIsoIcon(color = dtcColor, modifier = Modifier.size(width = 18.dp, height = 13.dp))
+            Text(
+                text = state.dtcCount?.toString() ?: "-",
+                color = dtcColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        // Compact LCD Trip Computer: distance · fuel used · average economy
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(99.dp)),
-            color = barColor,
-            trackColor = Color(0xFF1E293B)
+                .clip(ChamferSmall)
+                .background(Color(0xFF0C120C))
+                .border(1.dp, LcdHairline, ChamferSmall)
+                .clickable { onToggleEconomyUnit() }
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = "%.1fkm".format(state.tripDistanceKm),
+                color = PhosphorSoft,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = "%.1fL".format(state.tripFuelLiters),
+                color = FrenchAmber,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = avgStr,
+                color = PhosphorGreen,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+/**
+ * Vertical segmented Citroën LCD bargraph (8 crisp horizontal blocks with unlit ghosts).
+ */
+@Composable
+private fun VerticalLcdBar(
+    fill: Float,
+    segments: Int,
+    lowColor: Color,
+    midColor: Color,
+    highColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val gap = 2.dp.toPx()
+        val segH = (size.height - gap * (segments - 1)) / segments
+        val lit = (fill.coerceIn(0f, 1f) * segments).roundToInt()
+
+        for (i in 0 until segments) {
+            // Draw from bottom (i = 0) to top (i = segments - 1)
+            val topY = size.height - (i + 1) * segH - i * gap
+            val isLit = i < lit
+            val frac = i.toFloat() / (segments - 1).toFloat()
+            val col = when {
+                !isLit -> LcdGhost
+                frac >= 0.78f -> highColor
+                frac >= 0.25f -> midColor
+                else -> lowColor
+            }
+            drawRect(
+                color = col,
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, segH)
+            )
+        }
+    }
+}
+
+/**
+ * Authentic beveled 7-segment LCD digital display with unlit '8' ghost segments.
+ */
+@Composable
+private fun SevenSegmentNumber(
+    text: String,
+    litColor: Color,
+    ghostColor: Color,
+    digitHeight: Dp,
+    digitWidth: Dp,
+    segmentThickness: Dp,
+    spacing: Dp
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        text.forEach { ch ->
+            Canvas(
+                modifier = Modifier
+                    .width(digitWidth)
+                    .height(digitHeight)
+            ) {
+                val mask = sevenSegmentMask(ch)
+                drawSevenSegmentDigit(
+                    mask = mask,
+                    litColor = litColor,
+                    ghostColor = ghostColor,
+                    thick = segmentThickness.toPx()
+                )
+            }
+        }
+    }
+}
+
+private fun sevenSegmentMask(ch: Char): Int = when (ch) {
+    // Bit order: 0=A(top), 1=B(topRight), 2=C(botRight), 3=D(bot), 4=E(botLeft), 5=F(topLeft), 6=G(mid)
+    '0' -> 0b0111111
+    '1' -> 0b0000110
+    '2' -> 0b1011011
+    '3' -> 0b1001111
+    '4' -> 0b1100110
+    '5' -> 0b1101101
+    '6' -> 0b1111101
+    '7' -> 0b0000111
+    '8' -> 0b1111111
+    '9' -> 0b1101111
+    '-' -> 0b1000000
+    else -> 0
+}
+
+private fun DrawScope.drawSevenSegmentDigit(
+    mask: Int,
+    litColor: Color,
+    ghostColor: Color,
+    thick: Float
+) {
+    val w = size.width
+    val h = size.height
+    val midY = h / 2f
+    val pad = thick * 0.55f
+    val halfT = thick / 2f
+    val gap = thick * 0.18f
+
+    fun hSeg(y: Float, col: Color) {
+        val x0 = pad + gap
+        val x1 = w - pad - gap
+        val path = Path().apply {
+            moveTo(x0, y)
+            lineTo(x0 + halfT, y - halfT)
+            lineTo(x1 - halfT, y - halfT)
+            lineTo(x1, y)
+            lineTo(x1 - halfT, y + halfT)
+            lineTo(x0 + halfT, y + halfT)
+            close()
+        }
+        drawPath(path, color = col, style = Fill)
+    }
+
+    fun vSeg(x: Float, y0: Float, y1: Float, col: Color) {
+        val top = y0 + gap
+        val bot = y1 - gap
+        val path = Path().apply {
+            moveTo(x, top)
+            lineTo(x + halfT, top + halfT)
+            lineTo(x + halfT, bot - halfT)
+            lineTo(x, bot)
+            lineTo(x - halfT, bot - halfT)
+            lineTo(x - halfT, top + halfT)
+            close()
+        }
+        drawPath(path, color = col, style = Fill)
+    }
+
+    fun c(bit: Int) = if ((mask and (1 shl bit)) != 0) litColor else ghostColor
+
+    hSeg(halfT, c(0))                         // A (top)
+    vSeg(w - halfT, halfT, midY, c(1))        // B (top-right)
+    vSeg(w - halfT, midY, h - halfT, c(2))    // C (bot-right)
+    hSeg(h - halfT, c(3))                     // D (bottom)
+    vSeg(halfT, midY, h - halfT, c(4))        // E (bot-left)
+    vSeg(halfT, halfT, midY, c(5))            // F (top-left)
+    hSeg(midY, c(6))                          // G (middle)
+}
+
+private fun DrawScope.drawRadialTrapezoid(
+    cx: Float,
+    cy: Float,
+    rInner: Float,
+    rOuter: Float,
+    startDeg: Float,
+    endDeg: Float,
+    color: Color
+) {
+    val a0 = startDeg * PI / 180.0
+    val a1 = endDeg * PI / 180.0
+    val path = Path().apply {
+        moveTo(cx + (rInner * cos(a0)).toFloat(), cy + (rInner * sin(a0)).toFloat())
+        lineTo(cx + (rOuter * cos(a0)).toFloat(), cy + (rOuter * sin(a0)).toFloat())
+        lineTo(cx + (rOuter * cos(a1)).toFloat(), cy + (rOuter * sin(a1)).toFloat())
+        lineTo(cx + (rInner * cos(a1)).toFloat(), cy + (rInner * sin(a1)).toFloat())
+        close()
+    }
+    drawPath(path, color = color, style = Fill)
+}
+
+// --- Custom ISO Automotive Pictograms (No text labels needed!) ---
+
+@Composable
+private fun CoolantIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.12f
+        val cx = size.width * 0.5f
+        // Thermometer stem + bulb
+        drawLine(color, Offset(cx, size.height * 0.12f), Offset(cx, size.height * 0.65f), sw, StrokeCap.Round)
+        drawCircle(color, size.minDimension * 0.14f, Offset(cx, size.height * 0.68f))
+        // Side graduations
+        drawLine(color, Offset(cx, size.height * 0.25f), Offset(cx + size.width * 0.2f, size.height * 0.25f), sw * 0.85f)
+        drawLine(color, Offset(cx, size.height * 0.42f), Offset(cx + size.width * 0.2f, size.height * 0.42f), sw * 0.85f)
+        // Water wave underneath
+        val wave = Path().apply {
+            moveTo(size.width * 0.1f, size.height * 0.88f)
+            lineTo(size.width * 0.3f, size.height * 0.80f)
+            lineTo(size.width * 0.5f, size.height * 0.88f)
+            lineTo(size.width * 0.7f, size.height * 0.80f)
+            lineTo(size.width * 0.9f, size.height * 0.88f)
+        }
+        drawPath(wave, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun OilTempIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.11f
+        // Classic ISO oil can silhouette
+        val can = Path().apply {
+            moveTo(size.width * 0.12f, size.height * 0.55f)
+            lineTo(size.width * 0.26f, size.height * 0.42f)
+            lineTo(size.width * 0.62f, size.height * 0.42f)
+            lineTo(size.width * 0.84f, size.height * 0.32f)
+            lineTo(size.width * 0.68f, size.height * 0.68f)
+            lineTo(size.width * 0.22f, size.height * 0.68f)
+            close()
+        }
+        drawPath(can, color, style = Stroke(sw, join = StrokeJoin.Miter))
+        // Oil droplet at spout
+        drawCircle(color, size.minDimension * 0.09f, Offset(size.width * 0.88f, size.height * 0.56f))
+    }
+}
+
+@Composable
+private fun FuelPumpIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.11f
+        // Pump body
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.18f, size.height * 0.14f),
+            size = Size(size.width * 0.46f, size.height * 0.74f),
+            style = Stroke(sw)
+        )
+        // Pump display window
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.27f, size.height * 0.25f),
+            size = Size(size.width * 0.28f, size.height * 0.20f)
+        )
+        // Base
+        drawLine(color, Offset(size.width * 0.12f, size.height * 0.88f), Offset(size.width * 0.70f, size.height * 0.88f), sw)
+        // Nozzle hose
+        val hose = Path().apply {
+            moveTo(size.width * 0.64f, size.height * 0.34f)
+            lineTo(size.width * 0.82f, size.height * 0.44f)
+            lineTo(size.width * 0.82f, size.height * 0.74f)
+            lineTo(size.width * 0.72f, size.height * 0.74f)
+        }
+        drawPath(hose, color, style = Stroke(sw, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+    }
+}
+
+@Composable
+private fun ThrottleIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.12f
+        val r = size.minDimension * 0.40f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        // Throttle bore ring + butterfly plate diagonal
+        drawCircle(color, r, c, style = Stroke(sw))
+        drawLine(
+            color = color,
+            start = Offset(c.x - r * 0.72f, c.y + r * 0.72f),
+            end = Offset(c.x + r * 0.72f, c.y - r * 0.72f),
+            strokeWidth = sw * 1.15f,
+            cap = StrokeCap.Round
         )
     }
 }
 
 @Composable
-private fun MetricCard(
-    modifier: Modifier,
-    title: String,
-    value: String,
-    subtitle: String,
-    valueColor: Color,
-    progress: Float?
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(BgSurface)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(13.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Text(text = title, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1
+private fun BatteryIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.12f
+        // Battery case
+        drawRect(
+            color = color,
+            topLeft = Offset(size.width * 0.08f, size.height * 0.24f),
+            size = Size(size.width * 0.84f, size.height * 0.68f),
+            style = Stroke(sw)
         )
-        if (progress != null) {
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(99.dp)),
-                color = valueColor,
-                trackColor = Color(0xFF1E293B)
-            )
-        }
-        Text(
-            text = subtitle,
-            color = TextMuted,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        // Terminals
+        drawLine(color, Offset(size.width * 0.25f, size.height * 0.10f), Offset(size.width * 0.25f, size.height * 0.24f), sw * 1.4f)
+        drawLine(color, Offset(size.width * 0.75f, size.height * 0.10f), Offset(size.width * 0.75f, size.height * 0.24f), sw * 1.4f)
+        // Minus & Plus inside
+        val midY = size.height * 0.58f
+        drawLine(color, Offset(size.width * 0.20f, midY), Offset(size.width * 0.36f, midY), sw)
+        drawLine(color, Offset(size.width * 0.64f, midY), Offset(size.width * 0.80f, midY), sw)
+        drawLine(color, Offset(size.width * 0.72f, midY - size.height * 0.14f), Offset(size.width * 0.72f, midY + size.height * 0.14f), sw)
     }
 }
+
+@Composable
+private fun CheckEngineIsoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.12f
+        val engine = Path().apply {
+            moveTo(size.width * 0.22f, size.height * 0.32f)
+            lineTo(size.width * 0.68f, size.height * 0.32f)
+            lineTo(size.width * 0.76f, size.height * 0.46f)
+            lineTo(size.width * 0.88f, size.height * 0.46f)
+            lineTo(size.width * 0.88f, size.height * 0.76f)
+            lineTo(size.width * 0.74f, size.height * 0.76f)
+            lineTo(size.width * 0.64f, size.height * 0.86f)
+            lineTo(size.width * 0.28f, size.height * 0.86f)
+            lineTo(size.width * 0.22f, size.height * 0.72f)
+            lineTo(size.width * 0.12f, size.height * 0.72f)
+            lineTo(size.width * 0.12f, size.height * 0.44f)
+            lineTo(size.width * 0.22f, size.height * 0.44f)
+            close()
+        }
+        drawPath(engine, color, style = Stroke(sw, join = StrokeJoin.Miter))
+        drawLine(color, Offset(size.width * 0.35f, size.height * 0.18f), Offset(size.width * 0.58f, size.height * 0.18f), sw)
+        drawLine(color, Offset(size.width * 0.46f, size.height * 0.18f), Offset(size.width * 0.46f, size.height * 0.32f), sw)
+    }
+}
+
+// --- Settings & Bluetooth Dialogs (Matching Citroën Binnacle Theme) ---
 
 @Composable
 private fun BluetoothPickerDialog(
@@ -687,18 +1364,24 @@ private fun BluetoothPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgSurface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = BinnacleChassis,
+        titleContentColor = PhosphorGreen,
+        textContentColor = PhosphorSoft,
+        shape = ChamferOuter,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Select Paired OBD-II", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(
+                    "OBD-II BLUETOOTH",
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.Monospace
+                )
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = AccentCyan)
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = FrenchAmber)
                 }
             }
         },
@@ -706,12 +1389,13 @@ private fun BluetoothPickerDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pairedDevices.isEmpty()) {
                     Text(
-                        "No paired Bluetooth devices found. Pair 'OBDII' (PIN 1234 or 0000) in Android Bluetooth Settings first, then tap Refresh.",
-                        fontSize = 13.sp
+                        "No paired Bluetooth devices. Pair 'OBDII' (PIN 1234/0000) in Android Bluetooth Settings, then Refresh.",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.height(220.dp),
+                        modifier = Modifier.height(210.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(pairedDevices) { dev ->
@@ -719,43 +1403,62 @@ private fun BluetoothPickerDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isObd) Color(0x2222D3EE) else BgElevated)
+                                    .clip(ChamferSmall)
+                                    .background(if (isObd) Color(0xFF122110) else GlassRecess)
                                     .border(
                                         1.dp,
-                                        if (isObd) AccentCyan else BorderSubtle,
-                                        RoundedCornerShape(10.dp)
+                                        if (isObd) PhosphorGreen else LcdHairline,
+                                        ChamferSmall
                                     )
                                     .clickable { onSelect(dev) }
-                                    .padding(12.dp),
+                                    .padding(10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column {
-                                    Text(dev.name, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(dev.address, color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                    Text(
+                                        dev.name,
+                                        color = if (isObd) PhosphorGreen else PhosphorSoft,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Text(
+                                        dev.address,
+                                        color = PhosphorDim,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                                 if (isObd) {
-                                    Text("OBD", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    Text(
+                                        "OBD",
+                                        color = FrenchAmber,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onStartDemo, modifier = Modifier.weight(1f)) {
-                        Text("Demo Mode", color = AccentCyan)
+                    OutlinedButton(onClick = onStartDemo, modifier = Modifier.weight(1f), shape = ChamferSmall) {
+                        Text("DEMO", color = FrenchAmber, fontFamily = FontFamily.Monospace)
                     }
                     if (isLive) {
-                        OutlinedButton(onClick = onDisconnect, modifier = Modifier.weight(1f)) {
-                            Text("Disconnect", color = AccentRed)
+                        OutlinedButton(onClick = onDisconnect, modifier = Modifier.weight(1f), shape = ChamferSmall) {
+                            Text("DISC", color = AlertVermilion, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = TextSecondary) }
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", color = PhosphorDim, fontFamily = FontFamily.Monospace)
+            }
         }
     )
 }
@@ -774,15 +1477,25 @@ private fun CalibrationDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgSurface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
-        title = { Text("Swift 1.2 Calibration & Trip", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        containerColor = BinnacleChassis,
+        titleContentColor = PhosphorGreen,
+        textContentColor = PhosphorSoft,
+        shape = ChamferOuter,
+        title = {
+            Text(
+                "SWIFT 1.2 CALIBRATION",
+                fontWeight = FontWeight.Black,
+                fontSize = 15.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Match Dash Tach: enter what your Swift's cluster tachometer currently reads (e.g., 750 at warm idle), then tap Lock Scale.",
-                    fontSize = 12.sp
+                    "Enter dash tach RPM (e.g. 750 at warm idle) and tap LOCK.",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = PhosphorDim
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -791,7 +1504,7 @@ private fun CalibrationDialog(
                     OutlinedTextField(
                         value = dashRpmText,
                         onValueChange = { dashRpmText = it },
-                        label = { Text("Dash RPM") },
+                        label = { Text("Dash RPM", fontFamily = FontFamily.Monospace) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f)
@@ -805,9 +1518,10 @@ private fun CalibrationDialog(
                                 onApplyCalibration(state.calibration.copy(scale = lockedScale))
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
+                        shape = ChamferSmall,
+                        colors = ButtonDefaults.buttonColors(containerColor = PhosphorGreen)
                     ) {
-                        Text("Lock Scale", color = BgCanvas, fontWeight = FontWeight.Bold)
+                        Text("LOCK", color = GlassRecess, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
                     }
                 }
 
@@ -818,41 +1532,73 @@ private fun CalibrationDialog(
                     OutlinedTextField(
                         value = scaleText,
                         onValueChange = { scaleText = it },
-                        label = { Text("Scale Factor") },
+                        label = { Text("Scale", fontFamily = FontFamily.Monospace) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(onClick = {
-                        scaleText.toDoubleOrNull()?.let { s ->
-                            if (s > 0.01) onApplyCalibration(state.calibration.copy(scale = s))
-                        }
-                    }) {
-                        Text("Apply", color = AccentCyan)
+                    OutlinedButton(
+                        onClick = {
+                            scaleText.toDoubleOrNull()?.let { s ->
+                                if (s > 0.01) onApplyCalibration(state.calibration.copy(scale = s))
+                            }
+                        },
+                        shape = ChamferSmall
+                    ) {
+                        Text("SET", color = FrenchAmber, fontFamily = FontFamily.Monospace)
                     }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onToggleEconomyUnit, modifier = Modifier.weight(1f)) {
-                        Text(if (preferKmPerL) "Switch to L/100km" else "Switch to km/L", color = AccentCyan, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = onToggleEconomyUnit,
+                        modifier = Modifier.weight(1f),
+                        shape = ChamferSmall
+                    ) {
+                        Text(
+                            if (preferKmPerL) "L/100km" else "km/L",
+                            color = PhosphorGreen,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
-                    OutlinedButton(onClick = onResetTrip, modifier = Modifier.weight(1f)) {
-                        Text("Reset Trip", color = AccentAmber, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = onResetTrip,
+                        modifier = Modifier.weight(1f),
+                        shape = ChamferSmall
+                    ) {
+                        Text(
+                            "RESET TRIP",
+                            color = FrenchAmber,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
+                }
+
+                if (state.vin.isNotEmpty() || state.ecuSoftware.isNotEmpty()) {
+                    Text(
+                        text = "VIN ${state.vin.ifEmpty { "--" }}\nECU ${state.ecuSoftware.ifEmpty { "--" }}",
+                        color = PhosphorDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
 
                 if (state.kwpBytes.isNotEmpty()) {
                     Text(
-                        text = "Raw 2100: " + state.kwpBytes.take(28).joinToString(" ") { "%02X".format(it) },
-                        color = TextMuted,
-                        fontSize = 10.sp,
+                        text = "2100: " + state.kwpBytes.take(28).joinToString(" ") { "%02X".format(it) },
+                        color = PhosphorDim,
+                        fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done", color = AccentCyan) }
+            TextButton(onClick = onDismiss) {
+                Text("DONE", color = PhosphorGreen, fontFamily = FontFamily.Monospace)
+            }
         }
     )
 }

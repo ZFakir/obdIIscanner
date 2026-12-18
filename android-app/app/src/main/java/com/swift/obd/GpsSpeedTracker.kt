@@ -54,7 +54,7 @@ class GpsSpeedTracker(context: Context) {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    500L,
+                    200L,
                     0f,
                     listener,
                     Looper.getMainLooper()

@@ -72,6 +72,7 @@ data class TelemetryState(
     val tripAvgKmPerL: Double? = null,
 
     val sampleHz: Double = 0.0,
+    val latencyMs: Int = 0,
     val kwpBytes: List<Int> = emptyList(),
     val calibration: RpmCalibration = RpmCalibration()
 )
