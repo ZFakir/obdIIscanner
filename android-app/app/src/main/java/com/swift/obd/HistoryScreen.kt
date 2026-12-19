@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,15 +89,26 @@ private enum class SortMode(val label: String) {
     COST("COST")
 }
 
+private enum class HistoryTab(val label: String) {
+    TRIPS("TRIPS"),
+    DATALOGS("DATALOGS")
+}
+
 @Composable
 fun HistoryScreen(
     trips: List<TripRecord>,
+    datalogStatus: DatalogStatus,
     preferKmPerL: Boolean,
     onBack: () -> Unit,
     onSaveActiveTrip: () -> Unit,
     onUpdateNote: (String, String) -> Unit,
-    onDeleteTrip: (String) -> Unit
+    onDeleteTrip: (String) -> Unit,
+    onToggleDatalog: (Boolean) -> Unit,
+    onStartNewDatalog: () -> Unit,
+    onShareDatalog: (File) -> Unit,
+    onDeleteDatalog: (File) -> Unit
 ) {
+    var activeTab by remember { mutableStateOf(HistoryTab.TRIPS) }
     var searchQuery by remember { mutableStateOf("") }
     var rangeFilter by remember { mutableStateOf(RangeFilter.ALL) }
     var sortMode by remember { mutableStateOf(SortMode.NEWEST) }
@@ -186,28 +199,88 @@ fun HistoryScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "${filteredTrips.size}/${trips.size}",
+                        text = if (activeTab == HistoryTab.TRIPS) "${filteredTrips.size}/${trips.size}" else "${datalogStatus.files.size} CSV",
                         color = HistGreenDim,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onSaveActiveTrip,
-                    shape = HistChamferSm,
-                    modifier = Modifier.height(30.dp).padding(end = 4.dp)
-                ) {
-                    Text(
-                        text = "SAVE NOW",
-                        color = HistAmber,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
+                if (activeTab == HistoryTab.TRIPS) {
+                    OutlinedButton(
+                        onClick = onSaveActiveTrip,
+                        shape = HistChamferSm,
+                        modifier = Modifier.height(30.dp).padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = "SAVE NOW",
+                            color = HistAmber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onStartNewDatalog,
+                        shape = HistChamferSm,
+                        modifier = Modifier.height(30.dp).padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = "NEW CSV",
+                            color = HistGreen,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
             }
 
+            // Two-tab Citroën Selector: TRIPS | DATALOGS
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                HistoryTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    val label = if (tab == HistoryTab.DATALOGS && datalogStatus.enabled) {
+                        "● ${tab.label} (${datalogStatus.files.size})"
+                    } else {
+                        "${tab.label} (${if (tab == HistoryTab.TRIPS) trips.size else datalogStatus.files.size})"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(HistChamferSm)
+                            .background(if (selected) HistGreen.copy(alpha = 0.14f) else HistGlass)
+                            .border(1.dp, if (selected) HistGreen else HistHairline, HistChamferSm)
+                            .clickable { activeTab = tab }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) HistGreen else HistGreenDim,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+
+            if (activeTab == HistoryTab.DATALOGS) {
+                DatalogsPanel(
+                    status = datalogStatus,
+                    dateDayFmt = dateDayFmt,
+                    timeFmt = timeFmt,
+                    onToggleDatalog = onToggleDatalog,
+                    onShareDatalog = onShareDatalog,
+                    onDeleteDatalog = onDeleteDatalog,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            } else {
             // Search Bar
             OutlinedTextField(
                 value = searchQuery,
@@ -386,6 +459,7 @@ fun HistoryScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -452,6 +526,167 @@ fun HistoryScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun DatalogsPanel(
+    status: DatalogStatus,
+    dateDayFmt: SimpleDateFormat,
+    timeFmt: SimpleDateFormat,
+    onToggleDatalog: (Boolean) -> Unit,
+    onShareDatalog: (File) -> Unit,
+    onDeleteDatalog: (File) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Recording Status & Toggle Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(HistChamfer)
+                .background(HistGlass)
+                .border(1.dp, if (status.enabled) HistGreenDim else HistHairline, HistChamfer)
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (status.enabled) "REC ACTIVE · ${status.activeRows} ROWS" else "RECORDING PAUSED",
+                    color = if (status.enabled) HistGreen else HistAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = status.activeFileName ?: "Starts automatically on ECU connect",
+                    color = HistGreenDim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Captures raw CAN/KWP bytes, RTT ms, unfiltered vs displayed RPM, temps & glitches.",
+                    color = HistGreenDim,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = { onToggleDatalog(!status.enabled) },
+                shape = HistChamferSm
+            ) {
+                Text(
+                    text = if (status.enabled) "PAUSE" else "REC",
+                    color = if (status.enabled) HistAmber else HistGreen,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+
+        if (status.files.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(HistChamfer)
+                    .background(HistGlass)
+                    .border(1.dp, HistHairline, HistChamfer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "NO CSV DATALOGS YET — CONNECT TO CAR TO RECORD",
+                    color = HistGreenDim,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(status.files, key = { it.file.absolutePath }) { info ->
+                    val sizeStr = if (info.sizeBytes < 1024L) {
+                        "${info.sizeBytes} B"
+                    } else if (info.sizeBytes < 1024L * 1024L) {
+                        "%.1f KB".format(info.sizeBytes / 1024.0)
+                    } else {
+                        "%.2f MB".format(info.sizeBytes / (1024.0 * 1024.0))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(HistChamfer)
+                            .background(if (info.isActive) HistSurface else HistGlass)
+                            .border(1.dp, if (info.isActive) HistGreen else HistHairline, HistChamfer)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = info.name,
+                                    color = if (info.isActive) HistGreen else HistGreenSoft,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (info.isActive) {
+                                    Text(
+                                        text = "LIVE",
+                                        color = HistAmber,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${dateDayFmt.format(Date(info.lastModifiedMs))} ${timeFmt.format(Date(info.lastModifiedMs))} · $sizeStr",
+                                color = HistGreenDim,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onShareDatalog(info.file) }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Share CSV",
+                                    tint = HistGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = { onDeleteDatalog(info.file) }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete CSV",
+                                    tint = HistRed,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

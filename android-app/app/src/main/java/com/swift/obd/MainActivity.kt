@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -20,12 +21,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var gpsTracker: GpsSpeedTracker
     private lateinit var tripHistory: TripHistoryRepository
+    private lateinit var diagLogger: DiagnosticLogger
     private lateinit var fuelPriceRepo: FuelPriceRepository
     private lateinit var obdClient: ObdElmClient
 
@@ -58,6 +62,7 @@ class MainActivity : ComponentActivity() {
 
         gpsTracker = GpsSpeedTracker(this)
         tripHistory = TripHistoryRepository(this)
+        diagLogger = DiagnosticLogger(this)
         fuelPriceRepo = FuelPriceRepository(this, lifecycleScope)
         fuelPriceRepo.startPeriodicSync()
 
@@ -67,6 +72,7 @@ class MainActivity : ComponentActivity() {
             scope = lifecycleScope,
             gpsTracker = gpsTracker,
             tripHistory = tripHistory,
+            diagLogger = diagLogger,
             fuelPriceProvider = { fuelPriceRepo.priceInfo.value.zarPerLiter },
             initialCalibration = savedCal
         )
@@ -78,10 +84,12 @@ class MainActivity : ComponentActivity() {
                 val telemetry by obdClient.state.collectAsState()
                 val fuelPrice by fuelPriceRepo.priceInfo.collectAsState()
                 val trips by tripHistory.trips.collectAsState()
+                val datalogStatus by diagLogger.status.collectAsState()
 
                 if (showHistoryState.value) {
                     HistoryScreen(
                         trips = trips,
+                        datalogStatus = datalogStatus,
                         preferKmPerL = preferKmPerLState.value,
                         onBack = { showHistoryState.value = false },
                         onSaveActiveTrip = {
@@ -98,7 +106,21 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onUpdateNote = { id, note -> tripHistory.updateTripNote(id, note) },
-                        onDeleteTrip = { id -> tripHistory.deleteTrip(id) }
+                        onDeleteTrip = { id -> tripHistory.deleteTrip(id) },
+                        onToggleDatalog = { enabled -> diagLogger.setEnabled(enabled) },
+                        onStartNewDatalog = {
+                            val st = obdClient.state.value
+                            diagLogger.startNewSession(
+                                deviceName = st.deviceName.ifEmpty { "OBDII" },
+                                protocol = st.protocolLabel,
+                                vin = st.vin,
+                                ecuSw = st.ecuSoftware,
+                                calibration = st.calibration
+                            )
+                            Toast.makeText(this, "Started new CSV datalog", Toast.LENGTH_SHORT).show()
+                        },
+                        onShareDatalog = { file -> shareDatalogFile(file) },
+                        onDeleteDatalog = { file -> diagLogger.deleteFile(file) }
                     )
                 } else {
                     DashboardScreen(
@@ -161,7 +183,24 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         fuelPriceRepo.stop()
         obdClient.disconnect(userInitiated = false)
+        diagLogger.shutdown()
         gpsTracker.stop()
+    }
+
+    private fun shareDatalogFile(file: File) {
+        try {
+            diagLogger.flushNow()
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Swift 1.2 OBD Datalog — ${file.name}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(sendIntent, "Send OBD Datalog CSV"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Share failed: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun getPrefs() = getSharedPreferences("swift_obd_prefs", Context.MODE_PRIVATE)

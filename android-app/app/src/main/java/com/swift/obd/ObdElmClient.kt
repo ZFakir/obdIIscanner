@@ -31,6 +31,7 @@ class ObdElmClient(
     private val scope: CoroutineScope,
     private val gpsTracker: GpsSpeedTracker,
     private val tripHistory: TripHistoryRepository,
+    private val diagLogger: DiagnosticLogger,
     private val fuelPriceProvider: () -> Double,
     initialCalibration: RpmCalibration
 ) {
@@ -127,6 +128,8 @@ class ObdElmClient(
         workerJob?.cancel()
         workerJob = null
         closeSocketQuietly()
+        diagLogger.logEvent("DISCONNECT", note = if (userInitiated) "user" else "lifecycle")
+        diagLogger.closeCurrentFile()
         tripHistory.finalizeActiveTripIfMeaningful()
         lastValidRpm = 0
         consecutiveZeroRpmFrames = 0
@@ -257,6 +260,8 @@ class ObdElmClient(
                 } catch (e: Exception) {
                     if (hadLiveSession) {
                         // Car switched off or scanner powered down -> save completed drive cleanly
+                        diagLogger.logEvent("SESSION_END", note = e.message ?: "Link lost")
+                        diagLogger.closeCurrentFile()
                         tripHistory.finalizeActiveTripIfMeaningful()
                         tripFuelLiters = 0.0
                         tripDistanceFallbackKm = 0.0
@@ -381,12 +386,26 @@ class ObdElmClient(
         }
 
         var voltage = initialVoltage
-        var udsCoolantC: Int? = if (supportsUdsEct && udsEctTest != null) udsEctTest[3] - 40 else null
+        var udsCoolantC: Int? = if (supportsUdsEct) udsEctTest!![3] - 40 else null
         var lastVoltMs = System.currentTimeMillis()
         var lastGoodFrameMs = System.currentTimeMillis()
         var cleanStreak = 0
         var consecutiveMisses = 0
         lastSampleMs = System.currentTimeMillis()
+
+        diagLogger.startNewSession(
+            deviceName = devName,
+            protocol = if (supportsUdsRpm) "UDS-CAN 500k" else "KWP2000-CAN 500k",
+            vin = vin,
+            ecuSw = ecuSw,
+            calibration = calibration
+        )
+        diagLogger.logEvent(
+            event = "INIT",
+            cmd = livePollCmd,
+            rawLines = probeLines,
+            note = "udsRpm=$supportsUdsRpm udsEct=$supportsUdsEct baseFrames=$baselineFrames atst=${atstCmds[atstLevel]}"
+        )
 
         while (workerJob?.isActive == true && autoReconnectEnabled) {
             val cycleStart = System.currentTimeMillis()
@@ -417,7 +436,8 @@ class ObdElmClient(
                     lastGoodFrameMs = now
                     consecutiveMisses = 0
                     val raw = (udsPayload[3] shl 8) or udsPayload[4]
-                    val rpm = filterRpmGlitch(raw / 4)
+                    val unfilteredRpm = raw / 4
+                    val rpm = filterRpmGlitch(unfilteredRpm)
                     val dtSec = max(0.012, (now - lastSampleMs) / 1000.0)
                     lastSampleMs = now
 
@@ -452,6 +472,25 @@ class ObdElmClient(
                         latencyMs = rttMs,
                         kwpBytes = emptyList()
                     )
+                    diagLogger.logSample(
+                        event = if (rpm != unfilteredRpm) "GLITCH_HOLD" else "SAMPLE",
+                        cmd = "22F40C1",
+                        rttMs = rttMs,
+                        hz = _state.value.sampleHz,
+                        rawRpm = raw,
+                        rpmUnfiltered = unfilteredRpm,
+                        rpmDisplayed = rpm,
+                        coolantC = udsCoolantC,
+                        engineTempC = udsCoolantC,
+                        tpsPct = throttlePct,
+                        speedKmh = gpsSpeed,
+                        fuelMlPerSec = fuelLh / 3.6,
+                        tripFuelMl = tripFuelLiters * 1000.0,
+                        voltage = voltage,
+                        dtcCount = dtcCount,
+                        kwpBytes = emptyList(),
+                        rawLines = if (rpm != unfilteredRpm) udsLines else emptyList()
+                    )
                     continue
                 }
             }
@@ -473,6 +512,7 @@ class ObdElmClient(
                 if (cleanStreak == 40 && atstLevel > 0) {
                     atstLevel = 0
                     sendCommand(input, output, atstCmds[atstLevel], 400L)
+                    diagLogger.logEvent("TIMEOUT_STEP", cmd = atstCmds[atstLevel], note = "tighten")
                 }
 
                 val body = payload.drop(2)
@@ -548,24 +588,54 @@ class ObdElmClient(
                     latencyMs = rttMs,
                     kwpBytes = body
                 )
+                val glitchHeld = (rpm != candidateRpm) || rawRpm == 0xFFFF
+                diagLogger.logSample(
+                    event = if (glitchHeld) "GLITCH_HOLD" else "SAMPLE",
+                    cmd = livePollCmd,
+                    rttMs = rttMs,
+                    hz = _state.value.sampleHz,
+                    rawRpm = rawRpm,
+                    rpmUnfiltered = candidateRpm,
+                    rpmDisplayed = rpm,
+                    coolantC = coolantC,
+                    engineTempC = engineTempC,
+                    tpsPct = throttlePct,
+                    speedKmh = gpsSpeed,
+                    fuelMlPerSec = fuelLh / 3.6,
+                    tripFuelMl = tripFuelLiters * 1000.0,
+                    voltage = voltage,
+                    dtcCount = dtcCount,
+                    kwpBytes = body,
+                    rawLines = if (glitchHeld) lines else emptyList()
+                )
             } else {
                 // Transient miss (e.g. gear shift / CAN busy): hold last valid RPM, do NOT drop to 0 or kill socket!
                 consecutiveMisses++
                 cleanStreak = 0
                 lastElmCmdSent = null
+                diagLogger.logEvent(
+                    event = "MISS",
+                    cmd = livePollCmd,
+                    rttMs = rttMs,
+                    rawLines = lines,
+                    note = "miss#$consecutiveMisses payloadLen=${payload?.size ?: 0} atst=${atstCmds[atstLevel]}"
+                )
 
                 if (livePollCmd != "2100") {
                     fastCmdMisses++
                     if (fastCmdMisses >= 2) {
                         livePollCmd = "2100"
+                        diagLogger.logEvent("FALLBACK_CMD", cmd = "2100", note = "dropped frame-count suffix")
                     }
                 }
                 if (consecutiveMisses == 2 && atstLevel < atstCmds.lastIndex) {
                     atstLevel++
                     sendCommand(input, output, atstCmds[atstLevel], 450L)
+                    diagLogger.logEvent("TIMEOUT_STEP", cmd = atstCmds[atstLevel], note = "relax")
                 } else if (consecutiveMisses == 4) {
                     // Poke ECU with TesterPresent to keep KWP session alive
-                    sendLines(input, output, "3E", 400L)
+                    val tpReply = sendLines(input, output, "3E", 400L)
+                    diagLogger.logEvent("TESTER_PRESENT", cmd = "3E", rawLines = tpReply)
                 }
 
                 // Only declare link lost after continuous 4s silence (ignition off / scanner powered off)
@@ -610,12 +680,23 @@ class ObdElmClient(
         var lastGoodMs = System.currentTimeMillis()
         lastSampleMs = System.currentTimeMillis()
 
+        diagLogger.startNewSession(
+            deviceName = devName,
+            protocol = proto,
+            vin = "",
+            ecuSw = "Standard OBD-II ECU",
+            calibration = calibration
+        )
+        diagLogger.logEvent("INIT", cmd = "010C$frameHint", note = "proto=$proto hint=$frameHint")
+
         while (workerJob?.isActive == true && autoReconnectEnabled) {
             val pollStart = System.currentTimeMillis()
-            val rpmB = parseObdPid(sendLines(input, output, "010C$frameHint", 400L), "41", "0C")
+            val rpmLines = sendLines(input, output, "010C$frameHint", 400L)
+            val rpmB = parseObdPid(rpmLines, "41", "0C")
             val nowRpm = System.currentTimeMillis()
 
             if (rpmB == null || rpmB.size < 2) {
+                diagLogger.logEvent("MISS", cmd = "010C$frameHint", rttMs = (nowRpm - pollStart).toInt(), rawLines = rpmLines)
                 if (nowRpm - lastGoodMs >= SILENCE_TIMEOUT_MS) {
                     throw IOException("OBD-II silent (ignition off)")
                 }
@@ -623,7 +704,8 @@ class ObdElmClient(
                 continue
             }
             lastGoodMs = nowRpm
-            val rpm = filterRpmGlitch(((rpmB[0] shl 8) or rpmB[1]) / 4)
+            val unfilteredRpm = ((rpmB[0] shl 8) or rpmB[1]) / 4
+            val rpm = filterRpmGlitch(unfilteredRpm)
 
             if (cycle % 2 == 0) {
                 if (tpsMisses < 3) {
@@ -730,6 +812,25 @@ class ObdElmClient(
                 dtSec = dtSec,
                 latencyMs = rttMs,
                 kwpBytes = emptyList()
+            )
+            diagLogger.logSample(
+                event = if (rpm != unfilteredRpm) "GLITCH_HOLD" else "SAMPLE",
+                cmd = "010C$frameHint",
+                rttMs = rttMs,
+                hz = _state.value.sampleHz,
+                rawRpm = unfilteredRpm * 4,
+                rpmUnfiltered = unfilteredRpm,
+                rpmDisplayed = rpm,
+                coolantC = coolantC,
+                engineTempC = engineTempC ?: coolantC,
+                tpsPct = throttlePct,
+                speedKmh = speedKmh,
+                fuelMlPerSec = fuelLh / 3.6,
+                tripFuelMl = tripFuelLiters * 1000.0,
+                voltage = voltage,
+                dtcCount = null,
+                kwpBytes = emptyList(),
+                rawLines = if (rpm != unfilteredRpm) rpmLines else emptyList()
             )
         }
     }
