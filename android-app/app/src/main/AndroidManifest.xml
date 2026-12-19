@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Network access to auto-fetch South Africa Inland 93 ULP price (AA SA) -->
+    <!-- Network access to auto-fetch SA Inland 93 ULP price & GitHub APK updates -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Classic Bluetooth SPP for ELM327 OBD-II adapters -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />

@@ -39,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -99,10 +100,13 @@ private val ChamferSmall = CutCornerShape(5.dp)
 fun DashboardScreen(
     state: TelemetryState,
     fuelPrice: FuelPriceInfo,
+    updateState: AppUpdateState,
     tripCount: Int,
     pairedDevices: List<PairedBtDevice>,
     preferKmPerL: Boolean,
     onOpenHistory: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onToggleEconomyUnit: () -> Unit,
     onRefreshDevices: () -> Unit,
     onConnectDevice: (PairedBtDevice) -> Unit,
@@ -114,6 +118,7 @@ fun DashboardScreen(
 ) {
     var showDevicePicker by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     val isLive = state.connectionState in setOf(
         ConnectionState.LIVE_OBD,
@@ -133,11 +138,13 @@ fun DashboardScreen(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Ultra-slim bezel hardware strip (mode LED, Hz/ms telemetry, History, BT & settings)
+            // Ultra-slim bezel hardware strip (mode LED, Hz/ms telemetry, Update badge, History, BT & settings)
             BezelControlStrip(
                 state = state,
                 isLive = isLive,
                 tripCount = tripCount,
+                hasUpdate = updateState.available != null,
+                onOpenUpdate = { showUpdateDialog = true },
                 onOpenHistory = onOpenHistory,
                 onOpenBluetooth = {
                     onRefreshDevices()
@@ -206,15 +213,30 @@ fun DashboardScreen(
         CalibrationDialog(
             state = state,
             fuelPrice = fuelPrice,
+            updateState = updateState,
             preferKmPerL = preferKmPerL,
             onToggleEconomyUnit = onToggleEconomyUnit,
             onResetTrip = onResetTrip,
             onRefreshFuelPrice = onRefreshFuelPrice,
+            onOpenUpdateDialog = {
+                showCalibrationDialog = false
+                showUpdateDialog = true
+                onCheckUpdate()
+            },
             onApplyCalibration = {
                 onUpdateCalibration(it)
                 showCalibrationDialog = false
             },
             onDismiss = { showCalibrationDialog = false }
+        )
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            updateState = updateState,
+            onCheckAgain = onCheckUpdate,
+            onDownloadInstall = onInstallUpdate,
+            onDismiss = { showUpdateDialog = false }
         )
     }
 }
@@ -224,6 +246,8 @@ private fun BezelControlStrip(
     state: TelemetryState,
     isLive: Boolean,
     tripCount: Int,
+    hasUpdate: Boolean,
+    onOpenUpdate: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenBluetooth: () -> Unit,
     onOpenSettings: () -> Unit
@@ -293,6 +317,24 @@ private fun BezelControlStrip(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (hasUpdate) {
+                Box(
+                    modifier = Modifier
+                        .clip(ChamferSmall)
+                        .background(Color(0xFF211704))
+                        .border(1.dp, FrenchAmber, ChamferSmall)
+                        .clickable { onOpenUpdate() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "UPD",
+                        color = FrenchAmber,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .clip(ChamferSmall)
@@ -1538,10 +1580,12 @@ private fun BluetoothPickerDialog(
 private fun CalibrationDialog(
     state: TelemetryState,
     fuelPrice: FuelPriceInfo,
+    updateState: AppUpdateState,
     preferKmPerL: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetTrip: () -> Unit,
     onRefreshFuelPrice: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onApplyCalibration: (RpmCalibration) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1793,6 +1837,41 @@ private fun CalibrationDialog(
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(GlassRecess)
+                        .border(1.dp, LcdHairline, ChamferSmall)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "APP v${updateState.currentVersion}",
+                            color = PhosphorGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = updateState.available?.let { "New: ${it.tagName}" } ?: "GitHub Releases",
+                            color = if (updateState.available != null) FrenchAmber else PhosphorDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenUpdateDialog, shape = ChamferSmall) {
+                        Text(
+                            text = if (updateState.available != null) "UPDATE" else "CHECK UPD",
+                            color = if (updateState.available != null) FrenchAmber else PhosphorGreen,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
                 if (state.vin.isNotEmpty() || state.ecuSoftware.isNotEmpty()) {
                     Text(
                         text = "VIN ${state.vin.ifEmpty { "--" }}\nECU ${state.ecuSoftware.ifEmpty { "--" }}",
@@ -1815,6 +1894,111 @@ private fun CalibrationDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("DONE", color = PhosphorGreen, fontFamily = FontFamily.Monospace)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AppUpdateDialog(
+    updateState: AppUpdateState,
+    onCheckAgain: () -> Unit,
+    onDownloadInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val rel = updateState.available
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BinnacleChassis,
+        titleContentColor = PhosphorGreen,
+        textContentColor = PhosphorSoft,
+        shape = ChamferOuter,
+        title = {
+            Text(
+                text = "SOFTWARE UPDATE",
+                fontWeight = FontWeight.Black,
+                fontSize = 15.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Installed: v${updateState.currentVersion}" +
+                        if (rel != null) "  →  Latest: ${rel.tagName}" else "",
+                    color = if (rel != null) FrenchAmber else PhosphorGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+
+                if (updateState.message.isNotEmpty()) {
+                    Text(
+                        text = updateState.message,
+                        color = if (updateState.phase == UpdatePhase.ERROR) AlertVermilion else PhosphorDim,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                if (updateState.phase == UpdatePhase.CHECKING || updateState.phase == UpdatePhase.DOWNLOADING) {
+                    if (updateState.phase == UpdatePhase.DOWNLOADING && updateState.downloadProgress > 0f) {
+                        LinearProgressIndicator(
+                            progress = { updateState.downloadProgress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = FrenchAmber,
+                            trackColor = LcdGhost
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = PhosphorGreen,
+                            trackColor = LcdGhost
+                        )
+                    }
+                }
+
+                if (rel != null) {
+                    val sizeMb = if (rel.apkSizeBytes > 0L) " (%.1f MB)".format(rel.apkSizeBytes / 1_048_576.0) else ""
+                    Text(
+                        text = "${rel.apkName}$sizeMb",
+                        color = PhosphorDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = rel.releaseNotes.take(400),
+                        color = PhosphorSoft,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (rel != null && updateState.phase != UpdatePhase.DOWNLOADING) {
+                Button(
+                    onClick = onDownloadInstall,
+                    shape = ChamferSmall,
+                    colors = ButtonDefaults.buttonColors(containerColor = PhosphorGreen)
+                ) {
+                    Text(
+                        text = if (updateState.phase == UpdatePhase.READY_TO_INSTALL) "INSTALL NOW" else "DOWNLOAD & INSTALL",
+                        color = GlassRecess,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            } else if (updateState.phase != UpdatePhase.CHECKING && updateState.phase != UpdatePhase.DOWNLOADING) {
+                OutlinedButton(onClick = onCheckAgain, shape = ChamferSmall) {
+                    Text("CHECK AGAIN", color = FrenchAmber, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", color = PhosphorDim, fontFamily = FontFamily.Monospace)
             }
         }
     )

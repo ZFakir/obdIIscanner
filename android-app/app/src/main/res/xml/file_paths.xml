@@ -3,4 +3,7 @@
     <files-path
         name="datalogs"
         path="datalogs/" />
+    <cache-path
+        name="updates"
+        path="updates/" />
 </paths>

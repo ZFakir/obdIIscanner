@@ -31,11 +31,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var tripHistory: TripHistoryRepository
     private lateinit var diagLogger: DiagnosticLogger
     private lateinit var fuelPriceRepo: FuelPriceRepository
+    private lateinit var updateManager: AppUpdateManager
     private lateinit var obdClient: ObdElmClient
 
     private val pairedDevicesState = mutableStateOf<List<PairedBtDevice>>(emptyList())
     private val preferKmPerLState = mutableStateOf(false)
     private val showHistoryState = mutableStateOf(false)
+    private var pendingInstallAfterPermission = false
     private var bluetoothAdapter: BluetoothAdapter? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -65,6 +67,8 @@ class MainActivity : ComponentActivity() {
         diagLogger = DiagnosticLogger(this)
         fuelPriceRepo = FuelPriceRepository(this, lifecycleScope)
         fuelPriceRepo.startPeriodicSync()
+        updateManager = AppUpdateManager(this, lifecycleScope)
+        updateManager.checkIfDue()
 
         val savedCal = loadSavedCalibration()
         preferKmPerLState.value = getPrefs().getBoolean("prefer_km_per_l", false)
@@ -85,6 +89,7 @@ class MainActivity : ComponentActivity() {
                 val fuelPrice by fuelPriceRepo.priceInfo.collectAsState()
                 val trips by tripHistory.trips.collectAsState()
                 val datalogStatus by diagLogger.status.collectAsState()
+                val updateState by updateManager.state.collectAsState()
 
                 if (showHistoryState.value) {
                     HistoryScreen(
@@ -126,10 +131,22 @@ class MainActivity : ComponentActivity() {
                     DashboardScreen(
                         state = telemetry,
                         fuelPrice = fuelPrice,
+                        updateState = updateState,
                         tripCount = trips.size,
                         pairedDevices = pairedDevicesState.value,
                         preferKmPerL = preferKmPerLState.value,
                         onOpenHistory = { showHistoryState.value = true },
+                        onCheckUpdate = { updateManager.checkForUpdates(silent = false) },
+                        onInstallUpdate = {
+                            updateManager.downloadAndInstall {
+                                pendingInstallAfterPermission = true
+                                Toast.makeText(
+                                    this,
+                                    "Enable 'Allow from this source', then return to install update",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
                         onToggleEconomyUnit = {
                             val next = !preferKmPerLState.value
                             preferKmPerLState.value = next
@@ -169,6 +186,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingInstallAfterPermission) {
+            pendingInstallAfterPermission = false
+            updateManager.retryInstallIfDownloaded {
+                Toast.makeText(this, "Install permission still disabled", Toast.LENGTH_SHORT).show()
+            }
+        }
         if (hasBluetoothConnectPermission()) {
             refreshPairedDevices()
             gpsTracker.start()
