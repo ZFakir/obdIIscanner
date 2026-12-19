@@ -197,23 +197,26 @@ def parse_isotp_can_frames(
     if not frames:
         return None, None, False
 
-    first = frames[0]
-    pci_type = first[0] & 0xF0
-
-    # Single Frame (0x0N)
-    if pci_type == 0x00:
-        length = first[0] & 0x0F
-        return first[1 : 1 + length], length, False
-
-    # First Frame (0x1N NN) + Consecutive Frames (0x2N)
-    if pci_type == 0x10 and len(first) >= 2:
+    # Prefer First Frame (0x10) so preceding 7F xx 78 ResponsePending frames don't hide multi-frame replies
+    first_multi = next((i for i, f in enumerate(frames) if (f[0] & 0xF0) == 0x10 and len(f) >= 2), None)
+    if first_multi is not None:
+        first = frames[first_multi]
         total_len = ((first[0] & 0x0F) << 8) | first[1]
         data = bytearray(first[2:])
-        for f in frames[1:]:
+        for f in frames[first_multi + 1 :]:
             if (f[0] & 0xF0) == 0x20:
                 data.extend(f[1:])
         truncated = len(data) < total_len
         return bytes(data[:total_len]), total_len, truncated
+
+    # Single Frame (0x0N), skipping 7F xx 78 ResponsePending
+    for f in frames:
+        if (f[0] & 0xF0) == 0x00:
+            length = f[0] & 0x0F
+            payload = f[1 : 1 + length]
+            if len(payload) >= 3 and payload[0] == 0x7F and payload[2] == 0x78:
+                continue
+            return payload, length, False
 
     return None, None, False
 

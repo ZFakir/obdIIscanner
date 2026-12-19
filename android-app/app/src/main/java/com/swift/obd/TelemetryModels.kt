@@ -14,9 +14,9 @@ object SwiftSpecs {
 enum class ConnectionState {
     DISCONNECTED,
     CONNECTING,
+    RECONNECTING,
     LIVE_OBD,
     LIVE_KWP2000,
-    DEMO,
     ERROR
 }
 
@@ -25,8 +25,24 @@ data class RpmCalibration(
     val widthBytes: Int = 2,
     val scale: Double = 0.4375, // Maps Swift 1.2 warm idle raw ~1716 -> ~751 RPM
     val throttleByteIndex: Int = 27,
-    val throttleIdleBaseline: Int = 143
-)
+    val throttleIdleBaseline: Int = 143,
+    // Suzuki Bosch ME17.9.61 21 00 thermal channel mapping:
+    // B18 often tracks battery/load (~118 -> 78C cold); B21 & B17 track actual thermal channels,
+    // and Bosch ME17 native internal temps can use 0.75*A - 48 or A - 40.
+    val coolantByteIndex: Int = 21,
+    val engineTempByteIndex: Int = 17,
+    val tempUseBoschScale: Boolean = true // true: 0.75*A - 48 (Bosch ME17 native), false: A - 40 (OBD)
+) {
+    fun decodeTempByte(raw: Int): Int? {
+        if (raw <= 0 || raw >= 0xFE) return null
+        val c = if (tempUseBoschScale) {
+            kotlin.math.round(raw * 0.75 - 48.0).toInt()
+        } else {
+            raw - 40
+        }
+        return if (c in -30..150) c else null
+    }
+}
 
 data class PairedBtDevice(
     val name: String,
@@ -68,6 +84,8 @@ data class TelemetryState(
     // Trip computer aggregates
     val tripDistanceKm: Double = 0.0,
     val tripFuelLiters: Double = 0.0,
+    val tripDurationSec: Long = 0L,
+    val tripIdleSec: Long = 0L,
     val tripAvgL100km: Double? = null,
     val tripAvgKmPerL: Double? = null,
 

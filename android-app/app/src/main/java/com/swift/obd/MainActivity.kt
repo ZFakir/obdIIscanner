@@ -25,11 +25,13 @@ import androidx.lifecycle.lifecycleScope
 class MainActivity : ComponentActivity() {
 
     private lateinit var gpsTracker: GpsSpeedTracker
-    private lateinit var obdClient: ObdElmClient
+    private lateinit var tripHistory: TripHistoryRepository
     private lateinit var fuelPriceRepo: FuelPriceRepository
+    private lateinit var obdClient: ObdElmClient
 
     private val pairedDevicesState = mutableStateOf<List<PairedBtDevice>>(emptyList())
     private val preferKmPerLState = mutableStateOf(false)
+    private val showHistoryState = mutableStateOf(false)
     private var bluetoothAdapter: BluetoothAdapter? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -55,11 +57,19 @@ class MainActivity : ComponentActivity() {
         bluetoothAdapter = btManager?.adapter
 
         gpsTracker = GpsSpeedTracker(this)
-        val savedCal = loadSavedCalibration()
-        preferKmPerLState.value = getPrefs().getBoolean("prefer_km_per_l", false)
-        obdClient = ObdElmClient(lifecycleScope, gpsTracker, savedCal)
+        tripHistory = TripHistoryRepository(this)
         fuelPriceRepo = FuelPriceRepository(this, lifecycleScope)
         fuelPriceRepo.startPeriodicSync()
+
+        val savedCal = loadSavedCalibration()
+        preferKmPerLState.value = getPrefs().getBoolean("prefer_km_per_l", false)
+        obdClient = ObdElmClient(
+            scope = lifecycleScope,
+            gpsTracker = gpsTracker,
+            tripHistory = tripHistory,
+            fuelPriceProvider = { fuelPriceRepo.priceInfo.value.zarPerLiter },
+            initialCalibration = savedCal
+        )
 
         requestRequiredPermissions()
 
@@ -67,44 +77,82 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val telemetry by obdClient.state.collectAsState()
                 val fuelPrice by fuelPriceRepo.priceInfo.collectAsState()
-                DashboardScreen(
-                    state = telemetry,
-                    fuelPrice = fuelPrice,
-                    pairedDevices = pairedDevicesState.value,
-                    preferKmPerL = preferKmPerLState.value,
-                    onToggleEconomyUnit = {
-                        val next = !preferKmPerLState.value
-                        preferKmPerLState.value = next
-                        getPrefs().edit().putBoolean("prefer_km_per_l", next).apply()
-                    },
-                    onRefreshDevices = { refreshPairedDevices() },
-                    onConnectDevice = { dev -> connectToPairedAddress(dev.address) },
-                    onStartDemo = { obdClient.startDemo() },
-                    onDisconnect = { obdClient.disconnect() },
-                    onResetFuel = { obdClient.resetFuelUsed() },
-                    onResetTrip = { obdClient.resetTripAndPeaks() },
-                    onRefreshFuelPrice = {
-                        fuelPriceRepo.refreshNow { ok, info ->
-                            runOnUiThread {
-                                val msg = if (ok) {
-                                    "Inland 93 ULP: R%.2f/L (%s)".format(info.zarPerLiter, info.effectiveDate)
-                                } else {
-                                    "Using cached 93 ULP: R%.2f/L".format(info.zarPerLiter)
-                                }
-                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                val trips by tripHistory.trips.collectAsState()
+
+                if (showHistoryState.value) {
+                    HistoryScreen(
+                        trips = trips,
+                        preferKmPerL = preferKmPerLState.value,
+                        onBack = { showHistoryState.value = false },
+                        onSaveActiveTrip = {
+                            val saved = tripHistory.finalizeActiveTripIfMeaningful()
+                            if (saved != null) {
+                                obdClient.resetTripAndPeaks(saveCurrentToHistory = false)
+                                Toast.makeText(
+                                    this,
+                                    "Saved trip (${"%.1f".format(saved.distanceKm)} km · R${"%.2f".format(saved.fuelCostZar)})",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(this, "Active trip too short to save yet", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onUpdateNote = { id, note -> tripHistory.updateTripNote(id, note) },
+                        onDeleteTrip = { id -> tripHistory.deleteTrip(id) }
+                    )
+                } else {
+                    DashboardScreen(
+                        state = telemetry,
+                        fuelPrice = fuelPrice,
+                        tripCount = trips.size,
+                        pairedDevices = pairedDevicesState.value,
+                        preferKmPerL = preferKmPerLState.value,
+                        onOpenHistory = { showHistoryState.value = true },
+                        onToggleEconomyUnit = {
+                            val next = !preferKmPerLState.value
+                            preferKmPerLState.value = next
+                            getPrefs().edit().putBoolean("prefer_km_per_l", next).apply()
+                        },
+                        onRefreshDevices = { refreshPairedDevices() },
+                        onConnectDevice = { dev -> connectToPairedAddress(dev.address) },
+                        onDisconnect = { obdClient.disconnect(userInitiated = true) },
+                        onResetFuel = { obdClient.resetFuelUsed() },
+                        onResetTrip = { obdClient.resetTripAndPeaks(saveCurrentToHistory = true) },
+                        onRefreshFuelPrice = {
+                            fuelPriceRepo.refreshNow { ok, info ->
+                                runOnUiThread {
+                                    val msg = if (ok) {
+                                        "Inland 93 ULP: R%.2f/L (%s)".format(info.zarPerLiter, info.effectiveDate)
+                                    } else {
+                                        "Using cached 93 ULP: R%.2f/L".format(info.zarPerLiter)
+                                    }
+                                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onUpdateCalibration = { cal ->
+                            saveCalibration(cal)
+                            obdClient.updateCalibration(cal)
+                            Toast.makeText(
+                                this,
+                                "Saved calibration (RPM ×${"%.4f".format(cal.scale)}, ECT B${cal.coolantByteIndex})",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
-                    },
-                    onUpdateCalibration = { cal ->
-                        saveCalibration(cal)
-                        obdClient.updateCalibration(cal)
-                        Toast.makeText(
-                            this,
-                            "Saved Swift 1.2 RPM scale ×${"%.4f".format(cal.scale)}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                )
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (hasBluetoothConnectPermission()) {
+            refreshPairedDevices()
+            gpsTracker.start()
+            obdClient.ensureReconnectingIfTargetSet()
+            if (obdClient.state.value.connectionState == ConnectionState.DISCONNECTED) {
+                autoConnectObdIfPaired()
             }
         }
     }
@@ -112,7 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         fuelPriceRepo.stop()
-        obdClient.disconnect()
+        obdClient.disconnect(userInitiated = false)
         gpsTracker.stop()
     }
 
@@ -125,7 +173,10 @@ class MainActivity : ComponentActivity() {
             widthBytes = prefs.getInt("rpm_width", 2),
             scale = prefs.getFloat("rpm_scale", 0.4375f).toDouble(),
             throttleByteIndex = prefs.getInt("tps_idx", 27),
-            throttleIdleBaseline = prefs.getInt("tps_idle", 143)
+            throttleIdleBaseline = prefs.getInt("tps_idle", 143),
+            coolantByteIndex = prefs.getInt("ect_idx", 21),
+            engineTempByteIndex = prefs.getInt("eng_idx", 17),
+            tempUseBoschScale = prefs.getBoolean("temp_bosch_scale", true)
         )
     }
 
@@ -136,6 +187,9 @@ class MainActivity : ComponentActivity() {
             .putFloat("rpm_scale", cal.scale.toFloat())
             .putInt("tps_idx", cal.throttleByteIndex)
             .putInt("tps_idle", cal.throttleIdleBaseline)
+            .putInt("ect_idx", cal.coolantByteIndex)
+            .putInt("eng_idx", cal.engineTempByteIndex)
+            .putBoolean("temp_bosch_scale", cal.tempUseBoschScale)
             .apply()
     }
 
@@ -182,12 +236,14 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("MissingPermission")
     private fun autoConnectObdIfPaired() {
-        val obdDev = pairedDevicesState.value.firstOrNull {
-            val u = it.name.uppercase()
-            u.contains("OBD") || u.contains("ELM")
-        }
-        if (obdDev != null) {
-            connectToPairedAddress(obdDev.address)
+        val savedAddr = getPrefs().getString("last_obd_address", null)
+        val preferred = pairedDevicesState.value.firstOrNull { it.address == savedAddr }
+            ?: pairedDevicesState.value.firstOrNull {
+                val u = it.name.uppercase()
+                u.contains("OBD") || u.contains("ELM")
+            }
+        if (preferred != null) {
+            connectToPairedAddress(preferred.address)
         }
     }
 
@@ -207,6 +263,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Device not paired", Toast.LENGTH_SHORT).show()
             return
         }
+        getPrefs().edit().putString("last_obd_address", address).apply()
         gpsTracker.start()
         obdClient.connectBluetooth(adapter, device)
     }

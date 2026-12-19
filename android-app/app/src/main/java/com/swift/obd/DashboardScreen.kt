@@ -24,12 +24,14 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -97,12 +99,13 @@ private val ChamferSmall = CutCornerShape(5.dp)
 fun DashboardScreen(
     state: TelemetryState,
     fuelPrice: FuelPriceInfo,
+    tripCount: Int,
     pairedDevices: List<PairedBtDevice>,
     preferKmPerL: Boolean,
+    onOpenHistory: () -> Unit,
     onToggleEconomyUnit: () -> Unit,
     onRefreshDevices: () -> Unit,
     onConnectDevice: (PairedBtDevice) -> Unit,
-    onStartDemo: () -> Unit,
     onDisconnect: () -> Unit,
     onResetFuel: () -> Unit,
     onResetTrip: () -> Unit,
@@ -114,8 +117,7 @@ fun DashboardScreen(
 
     val isLive = state.connectionState in setOf(
         ConnectionState.LIVE_OBD,
-        ConnectionState.LIVE_KWP2000,
-        ConnectionState.DEMO
+        ConnectionState.LIVE_KWP2000
     )
     val isRedline = state.rpm >= SwiftSpecs.REDLINE_RPM
     val outerBg = if (isRedline) Color(0xFF1A0705) else BinnacleChassis
@@ -131,15 +133,16 @@ fun DashboardScreen(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Ultra-slim bezel hardware strip (mode LED, Hz/ms telemetry, BT & settings)
+            // Ultra-slim bezel hardware strip (mode LED, Hz/ms telemetry, History, BT & settings)
             BezelControlStrip(
                 state = state,
                 isLive = isLive,
+                tripCount = tripCount,
+                onOpenHistory = onOpenHistory,
                 onOpenBluetooth = {
                     onRefreshDevices()
                     showDevicePicker = true
                 },
-                onStartDemo = onStartDemo,
                 onOpenSettings = { showCalibrationDialog = true }
             )
 
@@ -185,7 +188,7 @@ fun DashboardScreen(
     if (showDevicePicker) {
         BluetoothPickerDialog(
             pairedDevices = pairedDevices,
-            isLive = isLive,
+            isLive = isLive || state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING,
             onDismiss = { showDevicePicker = false },
             onRefresh = onRefreshDevices,
             onSelect = {
@@ -195,10 +198,6 @@ fun DashboardScreen(
             onDisconnect = {
                 showDevicePicker = false
                 onDisconnect()
-            },
-            onStartDemo = {
-                showDevicePicker = false
-                onStartDemo()
             }
         )
     }
@@ -224,22 +223,22 @@ fun DashboardScreen(
 private fun BezelControlStrip(
     state: TelemetryState,
     isLive: Boolean,
+    tripCount: Int,
+    onOpenHistory: () -> Unit,
     onOpenBluetooth: () -> Unit,
-    onStartDemo: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val ledColor = when (state.connectionState) {
         ConnectionState.LIVE_OBD, ConnectionState.LIVE_KWP2000 -> PhosphorGreen
-        ConnectionState.DEMO -> FrenchAmber
-        ConnectionState.CONNECTING -> FrenchAmber
+        ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> FrenchAmber
         ConnectionState.ERROR -> AlertVermilion
         ConnectionState.DISCONNECTED -> PhosphorDim
     }
     val modeCode = when (state.connectionState) {
         ConnectionState.LIVE_KWP2000 -> "KWP"
         ConnectionState.LIVE_OBD -> "OBD"
-        ConnectionState.DEMO -> "SIM"
         ConnectionState.CONNECTING -> "SYNC"
+        ConnectionState.RECONNECTING -> "WAIT"
         ConnectionState.ERROR -> "ERR"
         ConnectionState.DISCONNECTED -> "OFF"
     }
@@ -293,16 +292,30 @@ private fun BezelControlStrip(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!isLive) {
-                IconButton(onClick = onStartDemo, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Demo",
-                        tint = FrenchAmber,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier
+                    .clip(ChamferSmall)
+                    .background(Color(0xFF0A100A))
+                    .border(1.dp, LcdHairline, ChamferSmall)
+                    .clickable { onOpenHistory() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    Icons.Default.History,
+                    contentDescription = "History",
+                    tint = FrenchAmber,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (tripCount > 0) "LOG $tripCount" else "LOG",
+                    color = FrenchAmber,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
             }
             IconButton(onClick = onOpenBluetooth, modifier = Modifier.size(30.dp)) {
                 Icon(
@@ -473,15 +486,15 @@ private fun UnifiedTachometerFace(
     onResetTrip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Crisp, low-latency 40ms linear smoothing for segments ONLY (numeric readout is 0ms instant)
+    // 1-frame (16ms) segment tracking for zero perceptible UI latency
     val smoothRpm by animateFloatAsState(
         targetValue = state.rpm.toFloat().coerceIn(0f, SwiftSpecs.MAX_RPM.toFloat()),
-        animationSpec = tween(durationMillis = 40, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 16, easing = LinearEasing),
         label = "vfdRpm"
     )
     val smoothTps by animateFloatAsState(
         targetValue = (state.throttlePct ?: 0.0).toFloat().coerceIn(0f, 100f),
-        animationSpec = tween(durationMillis = 35, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 16, easing = LinearEasing),
         label = "vfdTps"
     )
 
@@ -1423,8 +1436,7 @@ private fun BluetoothPickerDialog(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onSelect: (PairedBtDevice) -> Unit,
-    onDisconnect: () -> Unit,
-    onStartDemo: () -> Unit
+    onDisconnect: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1507,14 +1519,9 @@ private fun BluetoothPickerDialog(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onStartDemo, modifier = Modifier.weight(1f), shape = ChamferSmall) {
-                        Text("DEMO", color = FrenchAmber, fontFamily = FontFamily.Monospace)
-                    }
-                    if (isLive) {
-                        OutlinedButton(onClick = onDisconnect, modifier = Modifier.weight(1f), shape = ChamferSmall) {
-                            Text("DISC", color = AlertVermilion, fontFamily = FontFamily.Monospace)
-                        }
+                if (isLive) {
+                    OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth(), shape = ChamferSmall) {
+                        Text("STOP / DISCONNECT", color = AlertVermilion, fontFamily = FontFamily.Monospace)
                     }
                 }
             }
@@ -1540,6 +1547,7 @@ private fun CalibrationDialog(
 ) {
     var dashRpmText by remember { mutableStateOf("750") }
     var scaleText by remember { mutableStateOf("%.4f".format(state.calibration.scale)) }
+    var coldTempText by remember { mutableStateOf("22") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1556,7 +1564,10 @@ private fun CalibrationDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     "Enter dash tach RPM (e.g. 750 at warm idle) and tap LOCK.",
                     fontSize = 11.sp,
@@ -1634,11 +1645,121 @@ private fun CalibrationDialog(
                         shape = ChamferSmall
                     ) {
                         Text(
-                            "RESET TRIP",
+                            "SAVE & RESET",
                             color = FrenchAmber,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                    }
+                }
+
+                // Thermal calibration: Bosch 0.75*A-48 vs OBD A-40 + Cold-Start Coolant Byte Matcher
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(GlassRecess)
+                        .border(1.dp, LcdHairline, ChamferSmall)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val cal = state.calibration
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "TEMP: B${cal.coolantByteIndex} (${if (cal.tempUseBoschScale) "0.75A-48" else "A-40"})",
+                            color = PhosphorGreen,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onApplyCalibration(cal.copy(tempUseBoschScale = !cal.tempUseBoschScale))
+                            },
+                            shape = ChamferSmall
+                        ) {
+                            Text(
+                                text = if (cal.tempUseBoschScale) "USE A-40" else "USE BOSCH",
+                                color = FrenchAmber,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(17, 18, 21).forEach { idx ->
+                            val preview = state.kwpBytes.getOrNull(idx)?.let { cal.decodeTempByte(it) }
+                            val selected = cal.coolantByteIndex == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(ChamferSmall)
+                                    .background(if (selected) Color(0xFF142412) else BinnacleChassis)
+                                    .border(1.dp, if (selected) PhosphorGreen else LcdHairline, ChamferSmall)
+                                    .clickable { onApplyCalibration(cal.copy(coolantByteIndex = idx)) }
+                                    .padding(vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "B$idx ${preview?.let { "${it}°" } ?: "--"}",
+                                    color = if (selected) PhosphorGreen else PhosphorDim,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = coldTempText,
+                            onValueChange = { coldTempText = it },
+                            label = { Text("Cold °C", fontFamily = FontFamily.Monospace, fontSize = 10.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val targetC = coldTempText.toIntOrNull()
+                                val bytes = state.kwpBytes
+                                if (targetC != null && bytes.size > 22) {
+                                    // Scan candidate thermal bytes (skipping RPM bytes 23..24) for closest match
+                                    var bestIdx = cal.coolantByteIndex
+                                    var bestBosch = cal.tempUseBoschScale
+                                    var bestErr = Int.MAX_VALUE
+                                    for (i in 0 until min(bytes.size, 28)) {
+                                        if (i == cal.byteIndex || i == cal.byteIndex + 1 || i == cal.throttleByteIndex) continue
+                                        val b = bytes[i]
+                                        if (b <= 5 || b >= 0xFE) continue
+                                        for (useBosch in listOf(true, false)) {
+                                            val dec = cal.copy(tempUseBoschScale = useBosch).decodeTempByte(b) ?: continue
+                                            val err = kotlin.math.abs(dec - targetC)
+                                            if (err < bestErr) {
+                                                bestErr = err
+                                                bestIdx = i
+                                                bestBosch = useBosch
+                                            }
+                                        }
+                                    }
+                                    if (bestErr <= 8) {
+                                        onApplyCalibration(cal.copy(coolantByteIndex = bestIdx, tempUseBoschScale = bestBosch))
+                                    }
+                                }
+                            },
+                            shape = ChamferSmall
+                        ) {
+                            Text("MATCH °C", color = PhosphorGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
                     }
                 }
 

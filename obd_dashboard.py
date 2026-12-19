@@ -506,15 +506,20 @@ class ScannerWorker(threading.Thread):
                 else None
             )
 
-            # Low-latency CAN tuning: probe frame count and tighten ATST to 80ms (0x14)
+            # Low-latency CAN tuning: probe frame count and tighten ATST to 48ms (0x0C)
             probe_lines = send_at_lines(ser, "2100", 1.2)
-            frame_count = sum(1 for ln in probe_lines if ln.replace(" ", "").upper().startswith("7E8"))
-            send_at_command(ser, "ATST14", 0.8)
+            frame_count = sum(
+                1
+                for ln in probe_lines
+                if ln.replace(" ", "").upper().startswith("7E8")
+                and not ln.replace(" ", "").upper()[3:].startswith("037F")
+            )
+            send_at_command(ser, "ATST0C", 0.6)
 
             live_cmd = "2100"
-            if 1 <= frame_count <= 9:
+            if 4 <= frame_count <= 9:
                 fast_cmd = f"2100{frame_count}"
-                fast_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, fast_cmd, 0.8))
+                fast_payload, _, _ = parse_isotp_can_frames(send_at_lines(ser, fast_cmd, 0.7))
                 if fast_payload and len(fast_payload) >= 28 and fast_payload[:2] == b"\x61\x00":
                     live_cmd = fast_cmd
 
@@ -524,26 +529,50 @@ class ScannerWorker(threading.Thread):
             )
 
             last_volt_ts = time.monotonic()
+            last_good_ts = time.monotonic()
+            last_valid_rpm = 0
+            zero_rpm_streak = 0
             consecutive_misses = 0
             relaxed_timeout = False
             while not self.stop_event.is_set():
                 now = time.monotonic()
-                if now - last_volt_ts >= 5.0:
-                    v = _parse_voltage(send_at_command(ser, "ATRV", 0.5))
+                if now - last_volt_ts >= 10.0:
+                    v = _parse_voltage(send_at_command(ser, "ATRV", 0.45))
                     if v is not None:
                         voltage = v
                     last_volt_ts = now
 
                 t_poll = time.monotonic()
-                lines = send_at_lines(ser, live_cmd, 0.65)
+                lines = send_at_lines(ser, live_cmd, 0.55)
                 rtt_ms = max(1, int((time.monotonic() - t_poll) * 1000))
                 payload, _, _ = parse_isotp_can_frames(lines)
                 if payload and len(payload) >= 28 and payload[:2] == b"\x61\x00":
+                    last_good_ts = time.monotonic()
                     consecutive_misses = 0
                     body = list(payload[2:])
-                    rpm_est = self.hub.compute_kwp_rpm(body)
-                    coolant_est = body[18] - 40 if len(body) > 18 and body[18] != 0xFF else None
-                    eng_temp_est = body[17] - 40 if len(body) > 17 and body[17] != 0xFF else coolant_est
+                    cand_rpm = self.hub.compute_kwp_rpm(body)
+                    if cand_rpm == 0 and last_valid_rpm >= 900:
+                        zero_rpm_streak += 1
+                        rpm_est = last_valid_rpm if zero_rpm_streak < 3 else 0
+                    else:
+                        zero_rpm_streak = 0
+                        rpm_est = cand_rpm
+                    if rpm_est > 0:
+                        last_valid_rpm = rpm_est
+                    elif zero_rpm_streak >= 3:
+                        last_valid_rpm = 0
+
+                    # Bosch ME17 native thermal scaling (0.75 * A - 48) on B21 / B17
+                    coolant_est = (
+                        round(body[21] * 0.75 - 48.0)
+                        if len(body) > 21 and 0 < body[21] < 0xFE
+                        else None
+                    )
+                    eng_temp_est = (
+                        round(body[17] * 0.75 - 48.0)
+                        if len(body) > 17 and 0 < body[17] < 0xFE
+                        else coolant_est
+                    )
                     if len(body) > 27 and body[27] != 0xFF:
                         delta = max(0, body[27] - 143)
                         rpm_load = max(0, rpm_est - 750) / 5250.0 * 65.0
@@ -582,11 +611,13 @@ class ScannerWorker(threading.Thread):
                     consecutive_misses += 1
                     if live_cmd != "2100" and consecutive_misses == 2:
                         live_cmd = "2100"
-                    elif not relaxed_timeout and consecutive_misses == 4:
+                    elif not relaxed_timeout and consecutive_misses == 3:
                         relaxed_timeout = True
-                        send_at_command(ser, "ATST28", 0.6)
-                    if consecutive_misses >= 10:
-                        raise RuntimeError("Lost ECU 21 00 stream (10 consecutive empty replies)")
+                        send_at_command(ser, "ATST24", 0.5)
+                    elif consecutive_misses == 5:
+                        send_at_lines(ser, "3E", 0.4)
+                    if time.monotonic() - last_good_ts >= 4.0:
+                        raise RuntimeError("ECU silent for 4s (ignition off)")
                     time.sleep(0.015)
 
                 if self.poll_delay > 0:

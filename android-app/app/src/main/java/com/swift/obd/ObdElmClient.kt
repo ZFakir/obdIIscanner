@@ -17,24 +17,27 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
-import kotlin.math.abs
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * Direct Android Classic Bluetooth SPP (RFCOMM) ELM327 OBD-II &
- * 2022 Suzuki Swift 1.2 (K12M / Bosch ME17.9.61) KWP2000-over-CAN engine.
+ * 2022 Suzuki Swift 1.2 (K12M / Bosch ME17.9.61) KWP2000-over-CAN engine
+ * with periodic auto-reconnect, glitch-free RPM/temp filtering, and trip logging.
  */
 class ObdElmClient(
     private val scope: CoroutineScope,
     private val gpsTracker: GpsSpeedTracker,
+    private val tripHistory: TripHistoryRepository,
+    private val fuelPriceProvider: () -> Double,
     initialCalibration: RpmCalibration
 ) {
     companion object {
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private const val RECONNECT_DELAY_MS = 3500L
+        private const val SILENCE_TIMEOUT_MS = 4000L
     }
 
     private val _state = MutableStateFlow(TelemetryState(calibration = initialCalibration))
@@ -43,6 +46,15 @@ class ObdElmClient(
     @Volatile
     private var calibration: RpmCalibration = initialCalibration
 
+    @Volatile
+    private var autoReconnectEnabled: Boolean = false
+
+    @Volatile
+    private var preferKwpFirst: Boolean = true // 2022 Swift 1.2 K12M default; skips 4.5s 0100 timeout on reconnect
+
+    private var targetAdapter: BluetoothAdapter? = null
+    private var targetDevice: BluetoothDevice? = null
+
     private var workerJob: Job? = null
     private var activeSocket: BluetoothSocket? = null
 
@@ -50,13 +62,24 @@ class ObdElmClient(
     private var minRpm = Int.MAX_VALUE
     private var tripFuelLiters = 0.0
     private var tripDistanceFallbackKm = 0.0
+    private var tripDurationSec = 0L
+    private var tripIdleSec = 0L
     private var lastSampleMs = 0L
     private val sampleWindowMs = ArrayDeque<Long>()
+
+    // Glitch & thermal median filters
+    private var lastValidRpm = 0
+    private var consecutiveZeroRpmFrames = 0
+    private val coolantWindow = ArrayDeque<Int>()
+    private val engineTempWindow = ArrayDeque<Int>()
+    private var lastElmCmdSent: String? = null
 
     fun updateCalibration(newCal: RpmCalibration) {
         calibration = newCal
         peakRpm = 0
         minRpm = Int.MAX_VALUE
+        coolantWindow.clear()
+        engineTempWindow.clear()
         _state.value = _state.value.copy(
             calibration = newCal,
             peakRpm = 0,
@@ -66,6 +89,7 @@ class ObdElmClient(
 
     fun resetFuelUsed() {
         tripFuelLiters = 0.0
+        tripHistory.resetActiveFuelCounter()
         _state.value = _state.value.copy(
             tripFuelLiters = 0.0,
             tripAvgL100km = null,
@@ -73,173 +97,232 @@ class ObdElmClient(
         )
     }
 
-    fun resetTripAndPeaks() {
+    fun resetTripAndPeaks(saveCurrentToHistory: Boolean = true) {
+        if (saveCurrentToHistory) {
+            tripHistory.finalizeActiveTripIfMeaningful()
+        }
         peakRpm = 0
         minRpm = Int.MAX_VALUE
         tripFuelLiters = 0.0
         tripDistanceFallbackKm = 0.0
+        tripDurationSec = 0L
+        tripIdleSec = 0L
         gpsTracker.resetTripDistance()
         _state.value = _state.value.copy(
             peakRpm = 0,
             minRpm = 0,
             tripDistanceKm = 0.0,
             tripFuelLiters = 0.0,
+            tripDurationSec = 0L,
+            tripIdleSec = 0L,
             tripAvgL100km = null,
             tripAvgKmPerL = null
         )
     }
 
-    fun disconnect() {
+    fun disconnect(userInitiated: Boolean = true) {
+        if (userInitiated) {
+            autoReconnectEnabled = false
+        }
         workerJob?.cancel()
         workerJob = null
         closeSocketQuietly()
+        tripHistory.finalizeActiveTripIfMeaningful()
+        lastValidRpm = 0
+        consecutiveZeroRpmFrames = 0
         _state.value = _state.value.copy(
             connectionState = ConnectionState.DISCONNECTED,
-            statusMessage = "Disconnected",
-            sampleHz = 0.0
+            statusMessage = if (userInitiated) "Disconnected" else "Standby",
+            rpm = 0,
+            sampleHz = 0.0,
+            latencyMs = 0
         )
     }
 
-    fun startDemo() {
-        disconnect()
-        workerJob = scope.launch(Dispatchers.Default) {
-            val t0 = System.currentTimeMillis()
-            lastSampleMs = t0
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val dtSec = max(0.05, (now - lastSampleMs) / 1000.0)
-                lastSampleMs = now
-                val t = (now - t0) / 1000.0
-
-                val accelWave = max(0.0, sin(t * 0.35)).pow(2.0)
-                val rpm = (750 + 40 * sin(t * 2.2) + 3400 * accelWave).roundToInt()
-                    .coerceIn(0, SwiftSpecs.MAX_RPM)
-                val throttle = (12.0 + 62.0 * accelWave + 2.0 * sin(t * 1.3)).coerceIn(0.0, 100.0)
-                val speed = (65.0 * accelWave).coerceAtLeast(0.0)
-                val coolant = (86 + 3 * sin(t * 0.08)).roundToInt()
-                val engTemp = (92 + 4 * sin(t * 0.09)).roundToInt()
-                val fuelLh = estimateSwiftFuelLh(rpm, throttle)
-
-                tripDistanceFallbackKm += (speed / 3600.0) * dtSec
-                tripFuelLiters += (fuelLh / 3600.0) * dtSec
-
-                val rawU16 = (rpm / calibration.scale).roundToInt().coerceIn(0, 65535)
-                val simBytes = MutableList(32) { 0xFF }
-                simBytes[15] = 0x02
-                simBytes[17] = (engTemp + 40).coerceIn(0, 254)
-                simBytes[18] = (coolant + 40).coerceIn(0, 254)
-                simBytes[21] = (coolant - 12 + 40).coerceIn(0, 254)
-                simBytes[23] = (rawU16 shr 8) and 0xFF
-                simBytes[24] = rawU16 and 0xFF
-                simBytes[27] = (calibration.throttleIdleBaseline + (throttle * 0.85)).roundToInt().coerceIn(0, 254)
-
-                publishMetrics(
-                    connState = ConnectionState.DEMO,
-                    statusMsg = "Demo Mode — 2022 Swift 1.2",
-                    deviceName = "SIMULATED OBDII",
-                    protocolLabel = "DEMO KWP2000-CAN",
-                    vin = "MBHCZC63S00DEMO01",
-                    ecuSw = "Hattori Bosch.GS_248_0187.Switch",
-                    dtcCount = 0,
-                    voltage = 13.7,
-                    rpm = rpm,
-                    rawRpm = rawU16,
-                    coolantC = coolant,
-                    engineTempC = engTemp,
-                    tempLabel = "Demo ECU",
-                    throttlePct = throttle,
-                    throttleLabel = "Demo TPS",
-                    fuelLh = fuelLh,
-                    fuelLabel = "K12M Model",
-                    speedKmh = speed,
-                    speedLabel = "SIM",
-                    tripDistKm = tripDistanceFallbackKm,
-                    latencyMs = 12,
-                    kwpBytes = simBytes
-                )
-                delay(33L)
-            }
+    /**
+     * Called on activity resume so if Bluetooth was re-enabled or the car was turned back on,
+     * periodic reconnection resumes immediately without needing an app restart.
+     */
+    @SuppressLint("MissingPermission")
+    fun ensureReconnectingIfTargetSet() {
+        val adapter = targetAdapter ?: return
+        val device = targetDevice ?: return
+        if (autoReconnectEnabled && (workerJob == null || workerJob?.isActive != true)) {
+            connectBluetooth(adapter, device)
         }
     }
 
     @SuppressLint("MissingPermission")
     fun connectBluetooth(adapter: BluetoothAdapter, device: BluetoothDevice) {
-        disconnect()
+        workerJob?.cancel()
+        workerJob = null
+        closeSocketQuietly()
+
+        targetAdapter = adapter
+        targetDevice = device
+        autoReconnectEnabled = true
         val devName = device.name ?: device.address
+
         workerJob = scope.launch(Dispatchers.IO) {
-            _state.value = _state.value.copy(
-                connectionState = ConnectionState.CONNECTING,
-                statusMessage = "Connecting to $devName...",
-                deviceName = devName
-            )
-            try {
-                try {
-                    adapter.cancelDiscovery()
-                } catch (_: Exception) {
-                }
-
-                val socket = openRfcommSocket(device)
-                activeSocket = socket
-                val input = socket.inputStream
-                val output = socket.outputStream
-
-                _state.value = _state.value.copy(statusMessage = "Initializing ELM327...")
-                delay(200L)
-
-                val atz = sendCommand(input, output, "ATZ", 3000L)
-                if (!atz.uppercase().contains("ELM") &&
-                    !atz.uppercase().contains("OBD") &&
-                    !atz.uppercase().contains("STN") &&
-                    !atz.uppercase().contains("OK")
-                ) {
-                    throw IOException("Unexpected ELM327 response: $atz")
-                }
-
-                sendCommand(input, output, "ATE0", 800L)
-                sendCommand(input, output, "ATL0", 800L)
-                sendCommand(input, output, "ATS0", 800L)
-                sendCommand(input, output, "ATAL", 800L)
-                sendCommand(input, output, "ATAT2", 800L)
-                var voltage = parseVoltage(sendCommand(input, output, "ATRV", 1000L))
-
-                // 1. Check standard OBD-II Mode 01 (ATSP0 -> 0100)
-                _state.value = _state.value.copy(statusMessage = "Probing OBD-II Mode 01...")
-                sendCommand(input, output, "ATH0", 800L)
-                sendCommand(input, output, "ATSP0", 800L)
-                val pid00 = sendCommand(input, output, "0100", 4500L)
-
-                if (pid00.replace(" ", "").uppercase().contains("4100")) {
-                    streamStandardObd(input, output, devName, voltage)
-                } else {
-                    // 2. Fallback: 2022 Suzuki Swift 1.2 KWP2000-over-CAN (7E0 -> 7E8, Protocol 6)
-                    _state.value = _state.value.copy(statusMessage = "Switching to Suzuki KWP2000-CAN...")
-                    streamSuzukiKwp2000(input, output, devName, voltage)
-                }
-            } catch (e: Exception) {
-                if (isActive) {
+            var attempt = 0
+            while (isActive && autoReconnectEnabled) {
+                attempt++
+                if (!adapter.isEnabled) {
                     _state.value = _state.value.copy(
-                        connectionState = ConnectionState.ERROR,
-                        statusMessage = e.message ?: "Bluetooth connection failed",
+                        connectionState = ConnectionState.RECONNECTING,
+                        statusMessage = "Bluetooth off — waiting...",
+                        deviceName = devName,
+                        rpm = 0,
                         sampleHz = 0.0
                     )
+                    delay(RECONNECT_DELAY_MS)
+                    continue
                 }
-            } finally {
-                closeSocketQuietly()
+
+                _state.value = _state.value.copy(
+                    connectionState = if (attempt == 1) ConnectionState.CONNECTING else ConnectionState.RECONNECTING,
+                    statusMessage = if (attempt == 1) "Connecting to $devName..." else "Auto-reconnecting $devName (#$attempt)...",
+                    deviceName = devName,
+                    sampleHz = 0.0
+                )
+
+                var hadLiveSession = false
+                try {
+                    try {
+                        adapter.cancelDiscovery()
+                    } catch (_: Exception) {
+                    }
+
+                    val socket = openRfcommSocket(device)
+                    activeSocket = socket
+                    val input = socket.inputStream
+                    val output = socket.outputStream
+                    lastElmCmdSent = null
+                    lastValidRpm = 0
+                    consecutiveZeroRpmFrames = 0
+                    coolantWindow.clear()
+                    engineTempWindow.clear()
+
+                    _state.value = _state.value.copy(statusMessage = "Init ELM327...")
+                    delay(180L)
+
+                    val atz = sendCommand(input, output, "ATZ", 2500L)
+                    if (!atz.uppercase().contains("ELM") &&
+                        !atz.uppercase().contains("OBD") &&
+                        !atz.uppercase().contains("STN") &&
+                        !atz.uppercase().contains("OK")
+                    ) {
+                        throw IOException("ELM327 init failed")
+                    }
+
+                    sendCommand(input, output, "ATE0", 700L)
+                    sendCommand(input, output, "ATL0", 700L)
+                    sendCommand(input, output, "ATS0", 700L)
+                    sendCommand(input, output, "ATAL", 700L)
+                    sendCommand(input, output, "ATAT2", 700L)
+                    val voltage = parseVoltage(sendCommand(input, output, "ATRV", 900L))
+
+                    // Fast protocol selection: try preferred protocol first to avoid 4.5s reconnect stall
+                    var started = false
+                    if (preferKwpFirst) {
+                        _state.value = _state.value.copy(statusMessage = "Syncing Suzuki KWP2000-CAN...")
+                        if (trySetupSuzukiKwp(input, output)) {
+                            hadLiveSession = true
+                            started = true
+                            attempt = 0
+                            streamSuzukiKwp2000(input, output, devName, voltage)
+                        }
+                    }
+
+                    if (!started) {
+                        _state.value = _state.value.copy(statusMessage = "Probing OBD-II Mode 01...")
+                        sendCommand(input, output, "ATH0", 700L)
+                        sendCommand(input, output, "ATSP0", 700L)
+                        val pid00 = sendCommand(input, output, "0100", 4000L)
+                        if (pid00.replace(" ", "").uppercase().contains("4100")) {
+                            preferKwpFirst = false
+                            hadLiveSession = true
+                            attempt = 0
+                            streamStandardObd(input, output, devName, voltage)
+                        } else if (!preferKwpFirst && trySetupSuzukiKwp(input, output)) {
+                            preferKwpFirst = true
+                            hadLiveSession = true
+                            attempt = 0
+                            streamSuzukiKwp2000(input, output, devName, voltage)
+                        } else {
+                            val vStr = voltage?.let { "%.1fV".format(it) } ?: "--V"
+                            throw IOException("ECU asleep ($vStr) — waiting for ignition")
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (hadLiveSession) {
+                        // Car switched off or scanner powered down -> save completed drive cleanly
+                        tripHistory.finalizeActiveTripIfMeaningful()
+                        tripFuelLiters = 0.0
+                        tripDistanceFallbackKm = 0.0
+                        tripDurationSec = 0L
+                        tripIdleSec = 0L
+                        peakRpm = 0
+                        minRpm = Int.MAX_VALUE
+                        gpsTracker.resetTripDistance()
+                    }
+                    if (isActive && autoReconnectEnabled) {
+                        _state.value = _state.value.copy(
+                            connectionState = ConnectionState.RECONNECTING,
+                            statusMessage = "${e.message ?: "Link lost"} · retrying...",
+                            rpm = 0,
+                            sampleHz = 0.0,
+                            latencyMs = 0
+                        )
+                    }
+                } finally {
+                    closeSocketQuietly()
+                }
+
+                if (isActive && autoReconnectEnabled) {
+                    delay(RECONNECT_DELAY_MS)
+                }
             }
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun openRfcommSocket(device: BluetoothDevice): BluetoothSocket {
-        return try {
-            val secure = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            secure.connect()
-            secure
-        } catch (_: Exception) {
+        // 1. Insecure SPP (most reliable for cheap ELM327 v1.5 clones on Android 12-15)
+        try {
             val insecure = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
             insecure.connect()
-            insecure
+            return insecure
+        } catch (_: Exception) {
         }
+        // 2. Secure SPP
+        try {
+            val secure = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            secure.connect()
+            return secure
+        } catch (_: Exception) {
+        }
+        // 3. Reflection RFCOMM channel 1 fallback for Android stacks that fail SDP after power cycle
+        val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+        val fallback = m.invoke(device, 1) as BluetoothSocket
+        fallback.connect()
+        return fallback
+    }
+
+    private fun trySetupSuzukiKwp(input: InputStream, output: OutputStream): Boolean {
+        sendCommand(input, output, "ATH1", 700L)
+        sendCommand(input, output, "ATSP6", 700L)
+        sendCommand(input, output, "ATCAF1", 700L)
+        sendCommand(input, output, "ATSH7E0", 700L)
+        sendCommand(input, output, "ATCRA7E8", 700L)
+        sendCommand(input, output, "ATST28", 700L) // 160ms for handshake
+        sendCommand(input, output, "ATAT2", 700L)
+
+        val tp = parseIsoTpCan(sendLines(input, output, "3E", 1000L))
+        if (tp != null && tp.isNotEmpty() && tp[0] == 0x7E) return true
+
+        val vinBytes = parseIsoTpCan(sendLines(input, output, "1A90", 1400L))
+        return vinBytes != null && vinBytes.size >= 2 && vinBytes[0] == 0x5A && vinBytes[1] == 0x90
     }
 
     private suspend fun streamSuzukiKwp2000(
@@ -248,96 +331,181 @@ class ObdElmClient(
         devName: String,
         initialVoltage: Double?
     ) {
-        sendCommand(input, output, "ATH1", 800L)
-        sendCommand(input, output, "ATSP6", 800L)
-        sendCommand(input, output, "ATCAF1", 800L)
-        sendCommand(input, output, "ATSH7E0", 800L)
-        sendCommand(input, output, "ATCRA7E8", 800L)
-        // Use 200ms (0x32 * 4ms) for discovery instead of ATSTFF (1020ms!)
-        sendCommand(input, output, "ATST32", 800L)
-        sendCommand(input, output, "ATAT2", 800L)
-
-        val tp = parseIsoTpCan(sendLines(input, output, "3E", 1500L))
-        val vinBytes = parseIsoTpCan(sendLines(input, output, "1A90", 2000L))
-
-        val kwpOk = (tp != null && tp.isNotEmpty() && tp[0] == 0x7E) ||
-            (vinBytes != null && vinBytes.size >= 2 && vinBytes[0] == 0x5A && vinBytes[1] == 0x90)
-        if (!kwpOk) {
-            val vStr = initialVoltage?.let { "%.1fV".format(it) } ?: "--V"
-            throw IOException("Adapter OK ($vStr), ECU silent — turn ignition ON or start engine")
-        }
-
+        val vinBytes = parseIsoTpCan(sendLines(input, output, "1A90", 1400L))
         val vin = if (vinBytes != null && vinBytes.size > 2 && vinBytes[0] == 0x5A && vinBytes[1] == 0x90) {
             vinBytes.drop(2).filter { it in 32..126 }.map { it.toChar() }.joinToString("").trim()
         } else ""
 
-        delay(30L)
-        val d0 = parseIsoTpCan(sendLines(input, output, "21D0", 1500L))
+        delay(20L)
+        val d0 = parseIsoTpCan(sendLines(input, output, "21D0", 1200L))
         val ecuSw = if (d0 != null && d0.size > 2 && d0[0] == 0x61 && d0[1] == 0xD0) {
             d0.drop(2).map { if (it in 32..126) it.toChar() else ' ' }
                 .joinToString("").replace(Regex("\\s+"), " ").trim()
         } else "Suzuki Bosch ME17.9.61"
 
-        delay(30L)
-        val dtcBytes = parseIsoTpCan(sendLines(input, output, "1800FF00", 1500L))
+        delay(20L)
+        val dtcBytes = parseIsoTpCan(sendLines(input, output, "1800FF00", 1200L))
         val dtcCount = if (dtcBytes != null && dtcBytes.size >= 2 && dtcBytes[0] == 0x58) {
             dtcBytes[1]
         } else null
 
-        // Low-latency tuning: probe baseline 2100 frame count, tighten ATST to 80ms (0x14),
-        // and test expected-frame-count suffix (e.g. "21005") so ELM327 returns '>' immediately
-        // after the last CAN frame instead of waiting out the bus timeout.
-        val probeLines = sendLines(input, output, "2100", 1000L)
-        val baselineFrameCount = countRxFrames(probeLines, "7E8")
-        sendCommand(input, output, "ATST14", 600L)
+        // Probe UDS single-frame DIDs (22 F4 0C = factory RPM, 22 F4 05 = factory Coolant Temp)
+        // If Bosch ME17.9.61 supports these, latency drops 5x and temp/RPM are 100% factory exact!
+        val udsRpmTest = parseIsoTpCan(sendLines(input, output, "22F40C", 700L))
+        val supportsUdsRpm = udsRpmTest != null && udsRpmTest.size >= 5 &&
+            udsRpmTest[0] == 0x62 && udsRpmTest[1] == 0xF4 && udsRpmTest[2] == 0x0C
+        val udsEctTest = parseIsoTpCan(sendLines(input, output, "22F405", 700L))
+        val supportsUdsEct = udsEctTest != null && udsEctTest.size >= 4 &&
+            udsEctTest[0] == 0x62 && udsEctTest[1] == 0xF4 && udsEctTest[2] == 0x05
 
+        // Adaptive low-latency ATST tuning for 500kbps CAN:
+        // Try aggressive 40ms (0x0A) first; step down to 32ms (0x08) if clean, or relax on misses.
+        var atstLevel = 1 // 0=ATST08(32ms), 1=ATST0C(48ms), 2=ATST18(96ms), 3=ATST28(160ms)
+        val atstCmds = arrayOf("ATST08", "ATST0C", "ATST18", "ATST28")
+        sendCommand(input, output, atstCmds[atstLevel], 500L)
+
+        // Probe baseline 2100 frame count & verify "2100<N>" only if strictly complete (no truncation/misses)
+        val probeLines = sendLines(input, output, "2100", 800L)
+        val baselineFrames = countPositiveRxFrames(probeLines, "7E8")
         var livePollCmd = "2100"
-        if (baselineFrameCount in 1..9) {
-            val fastCmd = "2100$baselineFrameCount"
-            val fastPayload = parseIsoTpCan(sendLines(input, output, fastCmd, 600L))
-            if (fastPayload != null && fastPayload.size >= 30 && fastPayload[0] == 0x61 && fastPayload[1] == 0x00) {
-                livePollCmd = fastCmd
+        var fastCmdMisses = 0
+        if (!supportsUdsRpm && baselineFrames in 4..9) {
+            val candidate = "2100$baselineFrames"
+            val p1 = parseIsoTpCan(sendLines(input, output, candidate, 450L))
+            val p2 = parseIsoTpCan(sendLines(input, output, candidate, 450L))
+            if (p1 != null && p1.size >= 30 && p1[0] == 0x61 && p1[1] == 0x00 &&
+                p2 != null && p2.size >= 30 && p2[0] == 0x61 && p2[1] == 0x00
+            ) {
+                livePollCmd = candidate
             }
         }
 
         var voltage = initialVoltage
+        var udsCoolantC: Int? = if (supportsUdsEct && udsEctTest != null) udsEctTest[3] - 40 else null
         var lastVoltMs = System.currentTimeMillis()
+        var lastGoodFrameMs = System.currentTimeMillis()
+        var cleanStreak = 0
         var consecutiveMisses = 0
-        var relaxedTimeout = false
         lastSampleMs = System.currentTimeMillis()
 
-        while (workerJob?.isActive == true) {
+        while (workerJob?.isActive == true && autoReconnectEnabled) {
             val cycleStart = System.currentTimeMillis()
-            if (cycleStart - lastVoltMs >= 5000L) {
-                parseVoltage(sendCommand(input, output, "ATRV", 400L))?.let { voltage = it }
+            if (cycleStart - lastVoltMs >= 10_000L) {
+                parseVoltage(sendCommand(input, output, "ATRV", 350L))?.let { voltage = it }
+                if (supportsUdsEct) {
+                    val ect = parseIsoTpCan(sendLines(input, output, "22F4051", 350L))
+                        ?: parseIsoTpCan(sendLines(input, output, "22F405", 350L))
+                    if (ect != null && ect.size >= 4 && ect[0] == 0x62 && ect[1] == 0xF4 && ect[2] == 0x05) {
+                        udsCoolantC = ect[3] - 40
+                    }
+                }
                 lastVoltMs = cycleStart
             }
 
             val pollStart = System.currentTimeMillis()
-            val payload = parseIsoTpCan(sendLines(input, output, livePollCmd, 550L))
+
+            // Path A: Single-frame UDS 22 F4 0C (ultra-low latency ~18-25ms, zero multi-frame drops)
+            if (supportsUdsRpm) {
+                val udsLines = sendLines(input, output, "22F40C1", 350L, allowRepeatShortcut = true)
+                val udsPayload = parseIsoTpCan(udsLines)
+                val now = System.currentTimeMillis()
+                val rttMs = (now - pollStart).toInt().coerceAtLeast(1)
+
+                if (udsPayload != null && udsPayload.size >= 5 &&
+                    udsPayload[0] == 0x62 && udsPayload[1] == 0xF4 && udsPayload[2] == 0x0C
+                ) {
+                    lastGoodFrameMs = now
+                    consecutiveMisses = 0
+                    val raw = (udsPayload[3] shl 8) or udsPayload[4]
+                    val rpm = filterRpmGlitch(raw / 4)
+                    val dtSec = max(0.012, (now - lastSampleMs) / 1000.0)
+                    lastSampleMs = now
+
+                    val throttlePct = ((rpm - 700).coerceAtLeast(0) / 5300.0 * 80.0).coerceIn(0.0, 100.0)
+                    val fuelLh = estimateSwiftFuelLh(rpm, throttlePct)
+                    tripFuelLiters += (fuelLh / 3600.0) * dtSec
+                    val gpsSpeed = gpsTracker.speedKmh.value
+                    val gpsDist = gpsTracker.tripDistanceKm.value
+
+                    publishMetrics(
+                        connState = ConnectionState.LIVE_KWP2000,
+                        statusMsg = "UDS-CAN Fast",
+                        deviceName = devName,
+                        protocolLabel = "UDS-CAN 500k",
+                        vin = vin,
+                        ecuSw = ecuSw,
+                        dtcCount = dtcCount,
+                        voltage = voltage,
+                        rpm = rpm,
+                        rawRpm = raw,
+                        coolantC = udsCoolantC,
+                        engineTempC = udsCoolantC,
+                        tempLabel = "UDS 22F405",
+                        throttlePct = throttlePct,
+                        throttleLabel = "RPM Load",
+                        fuelLh = fuelLh,
+                        fuelLabel = "K12M Model",
+                        speedKmh = gpsSpeed,
+                        speedLabel = if (gpsTracker.gpsActive.value) "GPS" else "WAIT",
+                        tripDistKm = gpsDist,
+                        dtSec = dtSec,
+                        latencyMs = rttMs,
+                        kwpBytes = emptyList()
+                    )
+                    continue
+                }
+            }
+
+            // Path B: KWP2000 21 00 multi-frame stream (with glitch guard, adaptive ATST & repeat shortcut)
+            val lines = sendLines(input, output, livePollCmd, 500L, allowRepeatShortcut = true)
+            val payload = parseIsoTpCan(lines)
             val now = System.currentTimeMillis()
             val rttMs = (now - pollStart).toInt().coerceAtLeast(1)
 
-            if (payload != null && payload.size >= 30 && payload[0] == 0x61 && payload[1] == 0x00) {
+            val cal = calibration
+            val minNeededBytes = max(28, cal.byteIndex + cal.widthBytes + 2)
+            if (payload != null && payload.size >= minNeededBytes && payload[0] == 0x61 && payload[1] == 0x00) {
+                lastGoodFrameMs = now
                 consecutiveMisses = 0
+                cleanStreak++
+
+                // After 40 consecutive clean frames at ATST0C, tighten to ATST08 (32ms) for minimum latency
+                if (cleanStreak == 40 && atstLevel > 0) {
+                    atstLevel = 0
+                    sendCommand(input, output, atstCmds[atstLevel], 400L)
+                }
+
                 val body = payload.drop(2)
-                val dtSec = max(0.015, (now - lastSampleMs) / 1000.0)
+                val dtSec = max(0.012, (now - lastSampleMs) / 1000.0)
                 lastSampleMs = now
 
-                val cal = calibration
-                val rawRpm = if (body.size > cal.byteIndex + cal.widthBytes - 1) {
-                    if (cal.widthBytes == 2) {
-                        (body[cal.byteIndex] shl 8) or body[cal.byteIndex + 1]
-                    } else {
-                        body[cal.byteIndex]
-                    }
-                } else 0
+                val rawRpm = if (cal.widthBytes == 2) {
+                    (body[cal.byteIndex] shl 8) or body[cal.byteIndex + 1]
+                } else {
+                    body[cal.byteIndex]
+                }
 
-                val rpm = (rawRpm * cal.scale).roundToInt().coerceIn(0, SwiftSpecs.MAX_RPM)
+                // Ignore 0xFFFF invalid sentinel and guard against transient gear-shift zero dropouts
+                val candidateRpm = if (rawRpm == 0xFFFF) {
+                    lastValidRpm
+                } else {
+                    (rawRpm * cal.scale).roundToInt().coerceIn(0, SwiftSpecs.MAX_RPM)
+                }
+                val rpm = filterRpmGlitch(candidateRpm)
 
-                // Direct ECU temperature channels observed on Suzuki Bosch ME17.9.61 21 00
-                val coolantC = if (body.size > 18 && body[18] != 0xFF) body[18] - 40 else null
-                val engineTempC = if (body.size > 17 && body[17] != 0xFF) body[17] - 40 else coolantC
+                // Decoded thermal channels with median-of-3 spike rejection
+                val rawCoolant = if (supportsUdsEct && udsCoolantC != null) {
+                    udsCoolantC
+                } else if (body.size > cal.coolantByteIndex) {
+                    cal.decodeTempByte(body[cal.coolantByteIndex])
+                } else null
+
+                val rawEngTemp = if (body.size > cal.engineTempByteIndex) {
+                    cal.decodeTempByte(body[cal.engineTempByteIndex])
+                } else rawCoolant
+
+                val coolantC = medianFilter(coolantWindow, rawCoolant)
+                val engineTempC = medianFilter(engineTempWindow, rawEngTemp ?: coolantC)
 
                 // Live load/throttle estimation from 21 00 byte[27] + RPM response
                 val throttlePct = if (body.size > cal.throttleByteIndex && body[cal.throttleByteIndex] != 0xFF) {
@@ -357,7 +525,7 @@ class ObdElmClient(
 
                 publishMetrics(
                     connState = ConnectionState.LIVE_KWP2000,
-                    statusMsg = "KWP2000-CAN (${livePollCmd})",
+                    statusMsg = "KWP (${livePollCmd}/${atstCmds[atstLevel].removePrefix("ATST")})",
                     deviceName = devName,
                     protocolLabel = "KWP2000-CAN 500k",
                     vin = vin,
@@ -368,7 +536,7 @@ class ObdElmClient(
                     rawRpm = rawRpm,
                     coolantC = coolantC,
                     engineTempC = engineTempC,
-                    tempLabel = "ECU 21 00 (B18/B17)",
+                    tempLabel = if (supportsUdsEct) "UDS 22F405" else "B${cal.coolantByteIndex}/B${cal.engineTempByteIndex}",
                     throttlePct = throttlePct,
                     throttleLabel = "KWP B${cal.throttleByteIndex}",
                     fuelLh = fuelLh,
@@ -376,19 +544,33 @@ class ObdElmClient(
                     speedKmh = gpsSpeed,
                     speedLabel = if (gpsTracker.gpsActive.value) "GPS" else "WAIT",
                     tripDistKm = gpsDist,
+                    dtSec = dtSec,
                     latencyMs = rttMs,
                     kwpBytes = body
                 )
             } else {
+                // Transient miss (e.g. gear shift / CAN busy): hold last valid RPM, do NOT drop to 0 or kill socket!
                 consecutiveMisses++
-                if (livePollCmd != "2100" && consecutiveMisses == 2) {
-                    livePollCmd = "2100"
-                } else if (!relaxedTimeout && consecutiveMisses == 4) {
-                    relaxedTimeout = true
-                    sendCommand(input, output, "ATST28", 500L)
+                cleanStreak = 0
+                lastElmCmdSent = null
+
+                if (livePollCmd != "2100") {
+                    fastCmdMisses++
+                    if (fastCmdMisses >= 2) {
+                        livePollCmd = "2100"
+                    }
                 }
-                if (consecutiveMisses >= 10) {
-                    throw IOException("Lost ECU 21 00 stream (ignition off or out of range)")
+                if (consecutiveMisses == 2 && atstLevel < atstCmds.lastIndex) {
+                    atstLevel++
+                    sendCommand(input, output, atstCmds[atstLevel], 450L)
+                } else if (consecutiveMisses == 4) {
+                    // Poke ECU with TesterPresent to keep KWP session alive
+                    sendLines(input, output, "3E", 400L)
+                }
+
+                // Only declare link lost after continuous 4s silence (ignition off / scanner powered off)
+                if (now - lastGoodFrameMs >= SILENCE_TIMEOUT_MS) {
+                    throw IOException("ECU silent (ignition off)")
                 }
                 delay(15L)
             }
@@ -401,12 +583,12 @@ class ObdElmClient(
         devName: String,
         initialVoltage: Double?
     ) {
-        val proto = sendCommand(input, output, "ATDP", 1000L)
-        sendCommand(input, output, "ATAT2", 600L)
-        sendCommand(input, output, "ATST14", 600L)
+        val proto = sendCommand(input, output, "ATDP", 900L)
+        sendCommand(input, output, "ATAT2", 500L)
+        sendCommand(input, output, "ATST0C", 500L)
 
         // Probe single-frame response count hint ("010C1") for instant ELM327 turnaround
-        val fastProbe = parseObdPid(sendLines(input, output, "010C1", 500L), "41", "0C")
+        val fastProbe = parseObdPid(sendLines(input, output, "010C1", 450L), "41", "0C")
         val frameHint = if (fastProbe != null && fastProbe.size >= 2) "1" else ""
 
         var voltage = initialVoltage
@@ -425,17 +607,27 @@ class ObdElmClient(
         var cycle = 0
         var slowIndex = 0
         var lastSlowMs = 0L
+        var lastGoodMs = System.currentTimeMillis()
         lastSampleMs = System.currentTimeMillis()
 
-        while (workerJob?.isActive == true) {
+        while (workerJob?.isActive == true && autoReconnectEnabled) {
             val pollStart = System.currentTimeMillis()
-            val rpmB = parseObdPid(sendLines(input, output, "010C$frameHint", 450L), "41", "0C")
-            val rpm = if (rpmB != null && rpmB.size >= 2) ((rpmB[0] shl 8) or rpmB[1]) / 4 else _state.value.rpm
+            val rpmB = parseObdPid(sendLines(input, output, "010C$frameHint", 400L), "41", "0C")
+            val nowRpm = System.currentTimeMillis()
 
-            // Interleave secondary PIDs so RPM updates every single cycle with minimal delay
+            if (rpmB == null || rpmB.size < 2) {
+                if (nowRpm - lastGoodMs >= SILENCE_TIMEOUT_MS) {
+                    throw IOException("OBD-II silent (ignition off)")
+                }
+                delay(15L)
+                continue
+            }
+            lastGoodMs = nowRpm
+            val rpm = filterRpmGlitch(((rpmB[0] shl 8) or rpmB[1]) / 4)
+
             if (cycle % 2 == 0) {
                 if (tpsMisses < 3) {
-                    val tpsB = parseObdPid(sendLines(input, output, "0111$frameHint", 350L), "41", "11")
+                    val tpsB = parseObdPid(sendLines(input, output, "0111$frameHint", 300L), "41", "11")
                     if (tpsB != null && tpsB.isNotEmpty()) {
                         throttlePct = tpsB[0] * 100.0 / 255.0
                         tpsMisses = 0
@@ -445,7 +637,7 @@ class ObdElmClient(
                 }
             } else if (cycle % 4 == 1) {
                 if (spdMisses < 3) {
-                    val spdB = parseObdPid(sendLines(input, output, "010D$frameHint", 350L), "41", "0D")
+                    val spdB = parseObdPid(sendLines(input, output, "010D$frameHint", 300L), "41", "0D")
                     if (spdB != null && spdB.isNotEmpty()) {
                         obdSpeed = spdB[0].toDouble()
                         spdMisses = 0
@@ -455,7 +647,7 @@ class ObdElmClient(
                 }
             } else {
                 if (mafMisses < 3) {
-                    val mafB = parseObdPid(sendLines(input, output, "0110$frameHint", 350L), "41", "10")
+                    val mafB = parseObdPid(sendLines(input, output, "0110$frameHint", 300L), "41", "10")
                     if (mafB != null && mafB.size >= 2) {
                         mafGs = ((mafB[0] shl 8) or mafB[1]) / 100.0
                         mafMisses = 0
@@ -465,18 +657,17 @@ class ObdElmClient(
                 }
             }
 
-            // Stagger slow thermal/voltage sensors (one every 2.5s) to prevent latency spikes
             val now = System.currentTimeMillis()
-            if (now - lastSlowMs >= 2500L) {
+            if (now - lastSlowMs >= 3000L) {
                 when (slowIndex % 4) {
                     0 -> parseVoltage(sendCommand(input, output, "ATRV", 350L))?.let { voltage = it }
                     1 -> parseObdPid(sendLines(input, output, "0105$frameHint", 350L), "41", "05")
-                        ?.firstOrNull()?.let { coolantC = it - 40 }
+                        ?.firstOrNull()?.let { coolantC = medianFilter(coolantWindow, it - 40) }
                     2 -> if (oilMisses < 3) {
                         val oil = parseObdPid(sendLines(input, output, "015C$frameHint", 350L), "41", "5C")
                             ?.firstOrNull()?.let { it - 40 }
                         if (oil != null) {
-                            engineTempC = oil
+                            engineTempC = medianFilter(engineTempWindow, oil)
                             oilMisses = 0
                         } else {
                             oilMisses++
@@ -486,7 +677,7 @@ class ObdElmClient(
                         val iat = parseObdPid(sendLines(input, output, "010F$frameHint", 350L), "41", "0F")
                             ?.firstOrNull()?.let { it - 40 }
                         if (iat != null) {
-                            engineTempC = iat
+                            engineTempC = medianFilter(engineTempWindow, iat)
                             iatMisses = 0
                         } else {
                             iatMisses++
@@ -500,12 +691,11 @@ class ObdElmClient(
             }
 
             val endMs = System.currentTimeMillis()
-            val dtSec = max(0.015, (endMs - lastSampleMs) / 1000.0)
+            val dtSec = max(0.012, (endMs - lastSampleMs) / 1000.0)
             lastSampleMs = endMs
             val rttMs = (endMs - pollStart).toInt().coerceAtLeast(1)
             cycle++
 
-            // Petrol stoichiometric: fuel (L/h) = (MAF g/s / 14.7 / 745 g/L) * 3600 = MAF * 0.3285
             val maf = mafGs
             val fuelLh = if (maf != null && maf > 0.1) {
                 maf * 0.3285
@@ -533,14 +723,44 @@ class ObdElmClient(
                 throttlePct = throttlePct,
                 throttleLabel = "OBD 0111",
                 fuelLh = fuelLh,
-                fuelLabel = if (mafGs != null) "OBD MAF 0110" else "K12M Model",
+                fuelLabel = if (maf != null) "OBD MAF 0110" else "K12M Model",
                 speedKmh = speedKmh,
                 speedLabel = if (obdSpeed != null) "OBD" else "GPS",
                 tripDistKm = if (obdSpeed != null) tripDistanceFallbackKm else gpsTracker.tripDistanceKm.value,
+                dtSec = dtSec,
                 latencyMs = rttMs,
                 kwpBytes = emptyList()
             )
         }
+    }
+
+    /**
+     * Prevents false drop-to-zero RPM glitches during gear shifts / overrun / CAN transients:
+     * requires 3 consecutive confirmed zero readings if the engine was spinning >= 900 RPM.
+     */
+    private fun filterRpmGlitch(candidateRpm: Int): Int {
+        if (candidateRpm == 0 && lastValidRpm >= 900) {
+            consecutiveZeroRpmFrames++
+            if (consecutiveZeroRpmFrames < 3) {
+                return lastValidRpm
+            }
+        } else {
+            consecutiveZeroRpmFrames = 0
+        }
+        if (candidateRpm > 0) {
+            lastValidRpm = candidateRpm
+        } else if (consecutiveZeroRpmFrames >= 3) {
+            lastValidRpm = 0
+        }
+        return candidateRpm
+    }
+
+    private fun medianFilter(window: ArrayDeque<Int>, value: Int?): Int? {
+        if (value == null) return window.lastOrNull()
+        window.addLast(value)
+        while (window.size > 3) window.removeFirst()
+        val sorted = window.sorted()
+        return sorted[sorted.size / 2]
     }
 
     /**
@@ -575,6 +795,7 @@ class ObdElmClient(
         speedKmh: Double,
         speedLabel: String,
         tripDistKm: Double,
+        dtSec: Double,
         latencyMs: Int,
         kwpBytes: List<Int>
     ) {
@@ -582,6 +803,21 @@ class ObdElmClient(
             peakRpm = max(peakRpm, rpm)
             minRpm = min(minRpm, rpm)
         }
+
+        // Feed live sample into crash-safe TripHistoryRepository
+        val (durSec, idleSec) = tripHistory.recordLiveSample(
+            rpm = rpm,
+            speedKmh = speedKmh,
+            throttlePct = throttlePct,
+            fuelLh = fuelLh,
+            coolantC = coolantC,
+            engineTempC = engineTempC,
+            dtSec = dtSec,
+            tripDistKm = tripDistKm,
+            fuelPriceZarPerL = fuelPriceProvider()
+        )
+        tripDurationSec = durSec
+        tripIdleSec = idleSec
 
         val now = System.currentTimeMillis()
         sampleWindowMs.addLast(now)
@@ -633,6 +869,8 @@ class ObdElmClient(
             fuelEconomyKmPerL = instKmL,
             tripDistanceKm = tripDistKm,
             tripFuelLiters = tripFuelLiters,
+            tripDurationSec = tripDurationSec,
+            tripIdleSec = tripIdleSec,
             tripAvgL100km = avgL100,
             tripAvgKmPerL = avgKmL,
             sampleHz = hz,
@@ -642,14 +880,24 @@ class ObdElmClient(
         )
     }
 
-    private fun sendLines(input: InputStream, output: OutputStream, cmd: String, timeoutMs: Long): List<String> {
+    private fun sendLines(
+        input: InputStream,
+        output: OutputStream,
+        cmd: String,
+        timeoutMs: Long,
+        allowRepeatShortcut: Boolean = false
+    ): List<String> {
         val drainBuf = ByteArray(256)
         while (true) {
             val avail = input.available()
             if (avail <= 0) break
             input.read(drainBuf, 0, min(avail, drainBuf.size))
         }
-        output.write((cmd.trim() + "\r").toByteArray(Charsets.US_ASCII))
+
+        val trimmed = cmd.trim()
+        val wireCmd = if (allowRepeatShortcut && lastElmCmdSent == trimmed) "\r" else "$trimmed\r"
+        lastElmCmdSent = trimmed
+        output.write(wireCmd.toByteArray(Charsets.US_ASCII))
         output.flush()
 
         val sb = StringBuilder(128)
@@ -665,7 +913,8 @@ class ObdElmClient(
                     if (chunk.indexOf('>') >= 0) break
                 }
             } else {
-                Thread.sleep(1L)
+                // Precise 0.5ms park avoids Android Thread.sleep timer-slack latency
+                LockSupport.parkNanos(500_000L)
             }
         }
         val lines = sb.toString()
@@ -673,25 +922,34 @@ class ObdElmClient(
             .split('\n')
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != ">" }
-        return if (lines.isNotEmpty() && lines[0].equals(cmd.trim(), ignoreCase = true)) {
+        return if (lines.isNotEmpty() && lines[0].equals(trimmed, ignoreCase = true)) {
             lines.drop(1)
         } else lines
     }
 
-    private fun countRxFrames(lines: List<String>, rxId: String = "7E8"): Int {
+    private fun sendCommand(input: InputStream, output: OutputStream, cmd: String, timeoutMs: Long): String {
+        lastElmCmdSent = null
+        return sendLines(input, output, cmd, timeoutMs, allowRepeatShortcut = false).joinToString(" | ")
+    }
+
+    private fun countPositiveRxFrames(lines: List<String>, rxId: String = "7E8"): Int {
         var count = 0
         for (line in lines) {
-            if (line.replace(" ", "").uppercase().startsWith(rxId)) {
-                count++
+            val clean = line.replace(" ", "").uppercase()
+            if (clean.startsWith(rxId)) {
+                val hex = clean.substring(rxId.length)
+                // Exclude 7F xx 78 ResponsePending frames from count
+                if (!hex.startsWith("037F")) count++
             }
         }
         return count
     }
 
-    private fun sendCommand(input: InputStream, output: OutputStream, cmd: String, timeoutMs: Long): String {
-        return sendLines(input, output, cmd, timeoutMs).joinToString(" | ")
-    }
-
+    /**
+     * Reassembles ISO-TP (ISO 15765-2) CAN payload from ELM327 ATH1+ATS0 lines.
+     * Skips KWP2000/UDS 7F xx 78 (ResponsePending) frames so multi-frame 61 00 replies
+     * are never discarded during ECU busy spikes (e.g. gear shifts).
+     */
     private fun parseIsoTpCan(lines: List<String>, rxId: String = "7E8"): List<Int>? {
         val frames = mutableListOf<ByteArray>()
         for (line in lines) {
@@ -704,23 +962,32 @@ class ObdElmClient(
             }
         }
         if (frames.isEmpty()) return null
-        val first = frames[0]
-        val pci = first[0].toInt() and 0xF0
-        if (pci == 0x00) {
-            val len = first[0].toInt() and 0x0F
-            return first.drop(1).take(len).map { it.toInt() and 0xFF }
-        }
-        if (pci == 0x10 && first.size >= 2) {
+
+        // Prefer First Frame (0x10) for multi-frame payloads (ignores preceding 7F xx 78 single frames)
+        val firstMultiIdx = frames.indexOfFirst { (it[0].toInt() and 0xF0) == 0x10 && it.size >= 2 }
+        if (firstMultiIdx >= 0) {
+            val first = frames[firstMultiIdx]
             val totalLen = ((first[0].toInt() and 0x0F) shl 8) or (first[1].toInt() and 0xFF)
             val out = mutableListOf<Int>()
             first.drop(2).forEach { out.add(it.toInt() and 0xFF) }
-            for (i in 1 until frames.size) {
+            for (i in (firstMultiIdx + 1) until frames.size) {
                 val f = frames[i]
                 if ((f[0].toInt() and 0xF0) == 0x20) {
                     f.drop(1).forEach { out.add(it.toInt() and 0xFF) }
                 }
             }
             return out.take(totalLen)
+        }
+
+        // Otherwise return first positive Single Frame (skip 7F xx 78 responsePending)
+        for (f in frames) {
+            val pci = f[0].toInt() and 0xF0
+            if (pci == 0x00) {
+                val len = f[0].toInt() and 0x0F
+                val data = f.drop(1).take(len).map { it.toInt() and 0xFF }
+                if (data.size >= 3 && data[0] == 0x7F && data[2] == 0x78) continue
+                return data
+            }
         }
         return null
     }
