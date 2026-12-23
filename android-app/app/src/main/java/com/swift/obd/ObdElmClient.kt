@@ -373,8 +373,7 @@ class ObdElmClient(
         val supportsUdsEct = udsEctTest != null && udsEctTest.size >= 4 &&
             udsEctTest[0] == 0x62 && udsEctTest[1] == 0xF4 && udsEctTest[2] == 0x05
 
-        // Start session CSV BEFORE block probes & fast-command test so every diagnostic
-        // event lands inside this drive's CSV file instead of an anonymous header file.
+        // Start session CSV BEFORE probes so every diagnostic event lands inside this drive's CSV.
         diagLogger.startNewSession(
             deviceName = devName,
             protocol = if (supportsUdsRpm) "UDS-CAN 500k" else "KWP2000-CAN 500k",
@@ -383,52 +382,106 @@ class ObdElmClient(
             calibration = calibration
         )
 
-        // Probe baseline 2100 frame count while ATST28 (160ms) is still active so all 5 frames arrive!
-        val probeLines = sendLines(input, output, "2100", 1200L)
-        val baselineFrames = countPositiveRxFrames(probeLines, "7E8")
-
-        // One-time startup sweep of compact Suzuki KWP2000 21 xx blocks so CSV captures
-        // un-truncated true RPM, Coolant Temp, TPS & Speed blocks on Bosch ME17.9.61.
-        val blockScanSummary = mutableListOf<String>()
-        for (lid in listOf("01", "02", "03", "04", "05", "08", "30", "32", "33", "34", "35", "36", "3D", "40")) {
-            val bLines = sendLines(input, output, "21$lid", 450L)
-            val bPayload = parseIsoTpCan(bLines)
-            if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61) {
-                val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
-                blockScanSummary.add("21$lid(${bPayload.size - 2}B)")
+        // Fast explicit OBD-II Mode 01 probe on CAN 500k (both 7DF functional & 7E0 physical).
+        // If this ME17.9.61 answers 010C (RPM), promote straight to 20Hz factory OBD-II!
+        if (!supportsUdsRpm) {
+            for (hdr in listOf("7DF", "7E0")) {
+                sendCommand(input, output, "ATSH$hdr", 400L)
+                val obdRpmLines = sendLines(input, output, "010C", 500L)
+                val obdRpmPayload = parseIsoTpCan(obdRpmLines)
+                val obdEctLines = sendLines(input, output, "0105", 500L)
                 diagLogger.logEvent(
-                    event = "BLOCK_PROBE",
-                    cmd = "21$lid",
-                    rawLines = bLines,
-                    note = "len=${bPayload.size - 2} hex=$hex"
+                    event = "OBD_CAN_PROBE",
+                    cmd = "$hdr:010C/0105",
+                    rawLines = obdRpmLines + obdEctLines,
+                    note = "rpmOk=${obdRpmPayload != null && obdRpmPayload.size >= 4 && obdRpmPayload[0] == 0x41 && obdRpmPayload[1] == 0x0C}"
                 )
+                if (obdRpmPayload != null && obdRpmPayload.size >= 4 &&
+                    obdRpmPayload[0] == 0x41 && obdRpmPayload[1] == 0x0C
+                ) {
+                    diagLogger.logEvent("OBD_CAN_PROMOTE", cmd = "ATSH$hdr", note = "Using factory Mode 01 on CAN 500k")
+                    sendCommand(input, output, "ATH0", 500L)
+                    sendCommand(input, output, "ATCAF1", 500L)
+                    preferKwpFirst = false
+                    streamStandardObd(input, output, devName, initialVoltage)
+                    return
+                }
+            }
+            sendCommand(input, output, "ATSH7E0", 400L)
+        }
+
+        // Test manual ISO-TP chunked read (ATCAF0 + Flow Control BS=4, STmin=5ms):
+        // Unlocks ALL 146 bytes of Suzuki 21 00 on 5-frame-limited ELM327 v1.5 clones AND
+        // eliminates the 850ms alternating ISO-TP stall!
+        var useCaf0Stream = false
+        var caf0UseHint = true
+        var probeLines: List<String> = emptyList()
+        var baselineFrames = 0
+
+        if (!supportsUdsRpm) {
+            sendCommand(input, output, "ATCAF0", 500L)
+            sendCommand(input, output, "ATST14", 500L)
+
+            val t0 = System.currentTimeMillis()
+            var (cafPayload1, cafLines1) = readIsoTpChunkedCaf0(input, output, "2100", useFrameHint = true)
+            var dtCaf = (System.currentTimeMillis() - t0).toInt()
+            if (cafPayload1 == null || cafPayload1.size < 36) {
+                caf0UseHint = false
+                val tRetry = System.currentTimeMillis()
+                val retry = readIsoTpChunkedCaf0(input, output, "2100", useFrameHint = false)
+                cafPayload1 = retry.first
+                cafLines1 = retry.second
+                dtCaf = (System.currentTimeMillis() - tRetry).toInt()
+            }
+
+            val fullHex = cafPayload1?.drop(2)?.joinToString(" ") { "%02X".format(it) } ?: ""
+            diagLogger.logEvent(
+                event = "CAF0_2100_PROBE",
+                cmd = if (caf0UseHint) "CAF0_2100_HINT" else "CAF0_2100_RAW",
+                rttMs = dtCaf,
+                rawLines = if (cafPayload1 == null || cafPayload1.size < 36) cafLines1.take(8) else emptyList(),
+                note = "len=${cafPayload1?.size ?: 0} hex=$fullHex"
+            )
+
+            if (cafPayload1 != null && cafPayload1.size >= 36 && cafPayload1[0] == 0x61 && cafPayload1[1] == 0x00) {
+                val t2 = System.currentTimeMillis()
+                val (cafPayload2, _) = readIsoTpChunkedCaf0(input, output, "2100", useFrameHint = caf0UseHint)
+                val dt2 = (System.currentTimeMillis() - t2).toInt()
+                if (cafPayload2 != null && cafPayload2.size >= 36 && cafPayload2[0] == 0x61 && cafPayload2[1] == 0x00) {
+                    useCaf0Stream = true
+                    probeLines = cafLines1.take(6)
+                    diagLogger.logEvent(
+                        event = "CAF0_STREAM_OK",
+                        cmd = "CAF0_2100",
+                        rttMs = dt2,
+                        note = "p1=${cafPayload1.size}B p2=${cafPayload2.size}B hint=$caf0UseHint"
+                    )
+                } else {
+                    diagLogger.logEvent(
+                        event = "CAF0_STREAM_FALLBACK",
+                        cmd = "CAF0_2100",
+                        rttMs = dt2,
+                        note = "p1=${cafPayload1.size}B p2=${cafPayload2?.size ?: 0}B"
+                    )
+                }
+            }
+
+            if (!useCaf0Stream) {
+                sendCommand(input, output, "ATCAF1", 500L)
+                sendCommand(input, output, "ATST28", 500L)
+                probeLines = sendLines(input, output, "2100", 1400L)
+                baselineFrames = countPositiveRxFrames(probeLines, "7E8")
             }
         }
 
-        // Adaptive low-latency ATST tuning for 500kbps CAN:
-        // Start at ATST14 (80ms) for reliable multi-frame reception; tighten after clean streak.
+        // Adaptive ATST tuning for 500kbps CAN (only used in ATCAF1 fallback mode)
         var atstLevel = 1 // 0=ATST0C(48ms), 1=ATST14(80ms), 2=ATST20(128ms), 3=ATST28(160ms)
         val atstCmds = arrayOf("ATST0C", "ATST14", "ATST20", "ATST28")
-        sendCommand(input, output, atstCmds[atstLevel], 500L)
-
-        // Test expected-frame-count suffix (e.g. "21005") so ELM327 returns '>' immediately on frame 5
-        var livePollCmd = "2100"
-        var fastCmdMisses = 0
-        if (!supportsUdsRpm && baselineFrames in 4..9) {
-            val candidate = "2100$baselineFrames"
-            val t1 = System.currentTimeMillis()
-            val p1 = parseIsoTpCan(sendLines(input, output, candidate, 600L))
-            val dt1 = (System.currentTimeMillis() - t1).toInt()
-            val p2 = parseIsoTpCan(sendLines(input, output, candidate, 600L))
-            if (p1 != null && p1.size >= 30 && p1[0] == 0x61 && p1[1] == 0x00 &&
-                p2 != null && p2.size >= 30 && p2[0] == 0x61 && p2[1] == 0x00
-            ) {
-                livePollCmd = candidate
-                diagLogger.logEvent("FAST_CMD_OK", cmd = candidate, rttMs = dt1, note = "frames=$baselineFrames")
-            } else {
-                diagLogger.logEvent("FAST_CMD_FALLBACK", cmd = candidate, rttMs = dt1, note = "p1=${p1?.size ?: 0} p2=${p2?.size ?: 0}")
-            }
+        if (!useCaf0Stream) {
+            sendCommand(input, output, atstCmds[atstLevel], 500L)
         }
+
+        val livePollCmd = if (useCaf0Stream) "CAF0_2100" else "2100"
 
         var voltage = initialVoltage
         var udsCoolantC: Int? = if (supportsUdsEct) udsEctTest!![3] - 40 else null
@@ -442,38 +495,62 @@ class ObdElmClient(
             event = "INIT",
             cmd = livePollCmd,
             rawLines = probeLines,
-            note = "udsRpm=$supportsUdsRpm udsEct=$supportsUdsEct baseFrames=$baselineFrames atst=${atstCmds[atstLevel]} blocks=${blockScanSummary.joinToString(",")}"
+            note = "udsRpm=$supportsUdsRpm udsEct=$supportsUdsEct caf0=$useCaf0Stream caf0Hint=$caf0UseHint baseFrames=$baselineFrames atst=${atstCmds[atstLevel]}"
         )
 
         while (workerJob?.isActive == true && autoReconnectEnabled) {
             if (pendingBlockScan) {
                 pendingBlockScan = false
-                sendCommand(input, output, "ATST20", 450L)
-                val scanLids = listOf(
-                    "01", "02", "03", "04", "05", "06", "07", "08",
-                    "10", "20", "30", "31", "32", "33", "34", "35",
-                    "36", "37", "38", "39", "3A", "3B", "3C", "3D", "3E", "3F", "40"
-                )
+                // Wide sweep across Suzuki KWP2000 21 xx namespace, verifying exact LID match
+                val scanRanges = (0x01..0x2F).toList() + (0x40..0x5F).toList() + (0x80..0xCF).toList()
                 val found = mutableListOf<String>()
-                for (lid in scanLids) {
-                    if (workerJob?.isActive != true) break
-                    val t0 = System.currentTimeMillis()
-                    val bLines = sendLines(input, output, "21$lid", 450L)
-                    val dt = (System.currentTimeMillis() - t0).toInt()
-                    val bPayload = parseIsoTpCan(bLines)
-                    if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61) {
-                        val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
-                        found.add("21$lid(${bPayload.size - 2}B)")
-                        diagLogger.logEvent(
-                            event = "BLOCK_SCAN",
-                            cmd = "21$lid",
-                            rttMs = dt,
-                            rawLines = bLines,
-                            note = "len=${bPayload.size - 2} hex=$hex"
-                        )
+                if (useCaf0Stream) {
+                    // Also re-capture full 146B 2100 at current RPM/load for comparison
+                    val (full2100, _) = readIsoTpChunkedCaf0(input, output, "2100", useFrameHint = caf0UseHint)
+                    if (full2100 != null && full2100.size > 2) {
+                        val hex = full2100.drop(2).joinToString(" ") { "%02X".format(it) }
+                        diagLogger.logEvent("BLOCK_SCAN", cmd = "2100", note = "len=${full2100.size - 2} hex=$hex")
                     }
+                    for (lidInt in scanRanges) {
+                        if (workerJob?.isActive != true) break
+                        val lid = "%02X".format(lidInt)
+                        val t0 = System.currentTimeMillis()
+                        val (bPayload, _) = readIsoTpChunkedCaf0(input, output, "21$lid", useFrameHint = caf0UseHint)
+                        val dt = (System.currentTimeMillis() - t0).toInt()
+                        if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61 && bPayload[1] == lidInt) {
+                            val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
+                            found.add("21$lid(${bPayload.size - 2}B)")
+                            diagLogger.logEvent(
+                                event = "BLOCK_SCAN",
+                                cmd = "21$lid",
+                                rttMs = dt,
+                                note = "len=${bPayload.size - 2} hex=$hex"
+                            )
+                        }
+                    }
+                } else {
+                    sendCommand(input, output, "ATST20", 450L)
+                    for (lidInt in scanRanges) {
+                        if (workerJob?.isActive != true) break
+                        val lid = "%02X".format(lidInt)
+                        val t0 = System.currentTimeMillis()
+                        val bLines = sendLines(input, output, "21$lid", 1100L)
+                        val dt = (System.currentTimeMillis() - t0).toInt()
+                        val bPayload = parseIsoTpCan(bLines)
+                        if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61 && bPayload[1] == lidInt) {
+                            val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
+                            found.add("21$lid(${bPayload.size - 2}B)")
+                            diagLogger.logEvent(
+                                event = "BLOCK_SCAN",
+                                cmd = "21$lid",
+                                rttMs = dt,
+                                rawLines = bLines,
+                                note = "len=${bPayload.size - 2} hex=$hex"
+                            )
+                        }
+                    }
+                    sendCommand(input, output, atstCmds[atstLevel], 450L)
                 }
-                sendCommand(input, output, atstCmds[atstLevel], 450L)
                 diagLogger.logEvent("BLOCK_SCAN_DONE", note = "found=${found.joinToString(",")}")
                 diagLogger.flushNow()
                 lastGoodFrameMs = System.currentTimeMillis()
@@ -568,9 +645,19 @@ class ObdElmClient(
                 }
             }
 
-            // Path B: KWP2000 21 00 multi-frame stream (always send full command; never bare \r!)
-            val lines = sendLines(input, output, livePollCmd, 550L)
-            val payload = parseIsoTpCan(lines)
+            // Path B: KWP2000 21 00 multi-frame stream
+            // Either ATCAF0 chunked ISO-TP (all 146 bytes, BS=4, zero stalls) or
+            // ATCAF1 fallback with 1300ms read timeout so 850ms 2100 replies are never cut off mid-flight!
+            val lines: List<String>
+            val payload: List<Int>?
+            if (useCaf0Stream) {
+                val res = readIsoTpChunkedCaf0(input, output, "2100", useFrameHint = caf0UseHint)
+                payload = res.first
+                lines = res.second
+            } else {
+                lines = sendLines(input, output, livePollCmd, 1300L)
+                payload = parseIsoTpCan(lines)
+            }
             val now = System.currentTimeMillis()
             val rttMs = (now - pollStart).toInt().coerceAtLeast(1)
 
@@ -581,8 +668,8 @@ class ObdElmClient(
                 consecutiveMisses = 0
                 cleanStreak++
 
-                // After 40 consecutive clean frames at ATST0C, tighten to ATST08 (32ms) for minimum latency
-                if (cleanStreak == 40 && atstLevel > 0) {
+                // After 40 consecutive clean frames in ATCAF1 mode, tighten ATST
+                if (!useCaf0Stream && cleanStreak == 40 && atstLevel > 0) {
                     atstLevel = 0
                     sendCommand(input, output, atstCmds[atstLevel], 400L)
                     diagLogger.logEvent("TIMEOUT_STEP", cmd = atstCmds[atstLevel], note = "tighten")
@@ -638,7 +725,7 @@ class ObdElmClient(
 
                 publishMetrics(
                     connState = ConnectionState.LIVE_KWP2000,
-                    statusMsg = "KWP (${livePollCmd}/${atstCmds[atstLevel].removePrefix("ATST")})",
+                    statusMsg = if (useCaf0Stream) "KWP 146B (${body.size}B)" else "KWP (${livePollCmd}/${atstCmds[atstLevel].removePrefix("ATST")})",
                     deviceName = devName,
                     protocolLabel = "KWP2000-CAN 500k",
                     vin = vin,
@@ -694,21 +781,21 @@ class ObdElmClient(
                     note = "miss#$consecutiveMisses payloadLen=${payload?.size ?: 0} atst=${atstCmds[atstLevel]}"
                 )
 
-                if (livePollCmd != "2100") {
-                    fastCmdMisses++
-                    if (fastCmdMisses >= 2) {
-                        livePollCmd = "2100"
-                        diagLogger.logEvent("FALLBACK_CMD", cmd = "2100", note = "dropped frame-count suffix")
-                    }
-                }
-                if (consecutiveMisses == 2 && atstLevel < atstCmds.lastIndex) {
+                if (useCaf0Stream && consecutiveMisses >= 3) {
+                    // Fall back cleanly to ATCAF1 if ATCAF0 loses sync
+                    useCaf0Stream = false
+                    sendCommand(input, output, "ATCAF1", 500L)
+                    sendCommand(input, output, atstCmds[atstLevel], 500L)
+                    diagLogger.logEvent("CAF0_RUNTIME_FALLBACK", cmd = "2100", note = "switched back to ATCAF1")
+                } else if (!useCaf0Stream && consecutiveMisses == 2 && atstLevel < atstCmds.lastIndex) {
                     atstLevel++
                     sendCommand(input, output, atstCmds[atstLevel], 450L)
                     diagLogger.logEvent("TIMEOUT_STEP", cmd = atstCmds[atstLevel], note = "relax")
                 } else if (consecutiveMisses == 4) {
                     // Poke ECU with TesterPresent to keep KWP session alive
-                    val tpReply = sendLines(input, output, "3E", 400L)
-                    diagLogger.logEvent("TESTER_PRESENT", cmd = "3E", rawLines = tpReply)
+                    val tpCmd = if (useCaf0Stream) "013E000000000000" else "3E"
+                    val tpReply = sendLines(input, output, tpCmd, 400L)
+                    diagLogger.logEvent("TESTER_PRESENT", cmd = tpCmd, rawLines = tpReply)
                 }
 
                 // Only declare link lost after continuous 4s silence (ignition off / scanner powered off)
@@ -1118,6 +1205,87 @@ class ObdElmClient(
             }
         }
         return count
+    }
+
+    /**
+     * Manual ISO-TP (ISO 15765-2) chunked multi-frame reader using ATCAF0 + Flow Control BS=4.
+     * Bypasses the 5-frame CAN RX buffer truncation of ELM327 v1.5 clones to read full 146-byte
+     * Suzuki KWP2000 responses (e.g. 21 00) cleanly with zero alternating ISO-TP stalls.
+     */
+    private fun readIsoTpChunkedCaf0(
+        input: InputStream,
+        output: OutputStream,
+        reqHex: String,
+        useFrameHint: Boolean,
+        rxId: String = "7E8"
+    ): Pair<List<Int>?, List<String>> {
+        val reqClean = reqHex.replace(" ", "").uppercase()
+        val reqLen = reqClean.length / 2
+        if (reqLen !in 1..7) return null to emptyList()
+        val padded = ("%02X".format(reqLen) + reqClean).padEnd(16, '0')
+        val sfCmd = if (useFrameHint) "$padded 1" else padded
+
+        val allRaw = mutableListOf<String>()
+        val firstLines = sendLines(input, output, sfCmd, 500L)
+        allRaw.addAll(firstLines)
+
+        val firstFrames = extractRxFrames(firstLines, rxId)
+        if (firstFrames.isEmpty()) return null to allRaw
+
+        // Check for Single Frame response first (skipping 7F xx 78 ResponsePending)
+        for (f in firstFrames) {
+            val pci = f[0].toInt() and 0xF0
+            if (pci == 0x00) {
+                val len = f[0].toInt() and 0x0F
+                val data = f.drop(1).take(len).map { it.toInt() and 0xFF }
+                if (data.size >= 3 && data[0] == 0x7F && data[2] == 0x78) continue
+                return data to allRaw
+            }
+        }
+
+        // Handle Multi-Frame First Frame (PCI 0x10)
+        val ff = firstFrames.firstOrNull { (it[0].toInt() and 0xF0) == 0x10 && it.size >= 2 }
+            ?: return null to allRaw
+        val totalLen = ((ff[0].toInt() and 0x0F) shl 8) or (ff[1].toInt() and 0xFF)
+        if (totalLen <= 0 || totalLen > 512) return null to allRaw
+
+        val out = mutableListOf<Int>()
+        ff.drop(2).forEach { out.add(it.toInt() and 0xFF) }
+
+        var chunks = 0
+        while (out.size < totalLen && chunks < 12) {
+            chunks++
+            val remainingBytes = totalLen - out.size
+            val remainingFrames = (remainingBytes + 6) / 7
+            val bs = min(4, remainingFrames)
+            // ISO-TP Flow Control: FS=0 (CTS), BS=bs (<=4), STmin=5ms
+            val fcPadded = "30%02X050000000000".format(bs)
+            val fcCmd = if (useFrameHint) "$fcPadded $bs" else fcPadded
+            val cfLines = sendLines(input, output, fcCmd, 450L)
+            allRaw.addAll(cfLines)
+
+            val cfFrames = extractRxFrames(cfLines, rxId).filter { (it[0].toInt() and 0xF0) == 0x20 }
+            if (cfFrames.isEmpty()) break
+            for (cf in cfFrames) {
+                cf.drop(1).forEach { out.add(it.toInt() and 0xFF) }
+            }
+        }
+
+        return out.take(totalLen) to allRaw
+    }
+
+    private fun extractRxFrames(lines: List<String>, rxId: String = "7E8"): List<ByteArray> {
+        val frames = mutableListOf<ByteArray>()
+        for (line in lines) {
+            val clean = line.replace(" ", "").uppercase()
+            if (clean.startsWith(rxId)) {
+                val hex = clean.substring(rxId.length)
+                if (hex.length >= 4 && hex.length % 2 == 0) {
+                    hexToBytes(hex)?.let { frames.add(it) }
+                }
+            }
+        }
+        return frames
     }
 
     /**
