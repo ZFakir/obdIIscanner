@@ -8,8 +8,10 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -37,6 +39,9 @@ class MainActivity : ComponentActivity() {
     private val pairedDevicesState = mutableStateOf<List<PairedBtDevice>>(emptyList())
     private val preferKmPerLState = mutableStateOf(false)
     private val showHistoryState = mutableStateOf(false)
+    private val autoLaunchEnabledState = mutableStateOf(true)
+    private val autoLaunchTriggersState = mutableStateOf<List<String>>(emptyList())
+    private val canDrawOverlaysState = mutableStateOf(false)
     private var pendingInstallAfterPermission = false
     private var bluetoothAdapter: BluetoothAdapter? = null
 
@@ -72,6 +77,14 @@ class MainActivity : ComponentActivity() {
 
         val savedCal = loadSavedCalibration()
         preferKmPerLState.value = getPrefs().getBoolean("prefer_km_per_l", false)
+        autoLaunchEnabledState.value = AutoLaunchPreferences.isEnabled(this)
+        autoLaunchTriggersState.value = AutoLaunchPreferences.getTriggers(this)
+        canDrawOverlaysState.value = checkCanDrawOverlays()
+
+        intent?.getStringExtra(BluetoothAutoLaunchReceiver.EXTRA_AUTO_LAUNCH_DEVICE)?.let { dev ->
+            Toast.makeText(this, "Auto-launched via $dev", Toast.LENGTH_SHORT).show()
+        }
+
         obdClient = ObdElmClient(
             scope = lifecycleScope,
             gpsTracker = gpsTracker,
@@ -125,7 +138,22 @@ class MainActivity : ComponentActivity() {
                             Toast.makeText(this, "Started new CSV datalog", Toast.LENGTH_SHORT).show()
                         },
                         onShareDatalog = { file -> shareDatalogFile(file) },
-                        onDeleteDatalog = { file -> diagLogger.deleteFile(file) }
+                        onDeleteDatalog = { file -> diagLogger.deleteFile(file) },
+                        onScanEcuBlocks = {
+                            if (obdClient.requestEcuBlockScan()) {
+                                Toast.makeText(
+                                    this,
+                                    "Scanning ECU 21xx blocks into active CSV...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this,
+                                    "Connect to car (KWP2000 live) first to scan ECU blocks",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
                 } else {
                     DashboardScreen(
@@ -135,6 +163,9 @@ class MainActivity : ComponentActivity() {
                         tripCount = trips.size,
                         pairedDevices = pairedDevicesState.value,
                         preferKmPerL = preferKmPerLState.value,
+                        autoLaunchEnabled = autoLaunchEnabledState.value,
+                        autoLaunchTriggers = autoLaunchTriggersState.value,
+                        canDrawOverlays = canDrawOverlaysState.value,
                         onOpenHistory = { showHistoryState.value = true },
                         onCheckUpdate = { updateManager.checkForUpdates(silent = false) },
                         onInstallUpdate = {
@@ -169,6 +200,20 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        onToggleAutoLaunch = { enabled ->
+                            AutoLaunchPreferences.setEnabled(this, enabled)
+                            autoLaunchEnabledState.value = enabled
+                        },
+                        onToggleTriggerDevice = { id ->
+                            autoLaunchTriggersState.value = AutoLaunchPreferences.toggleTrigger(this, id)
+                        },
+                        onAddCustomTrigger = { id ->
+                            autoLaunchTriggersState.value = AutoLaunchPreferences.addTrigger(this, id)
+                        },
+                        onRemoveTrigger = { id ->
+                            autoLaunchTriggersState.value = AutoLaunchPreferences.removeTrigger(this, id)
+                        },
+                        onRequestOverlayPermission = { openOverlayPermissionSettings() },
                         onUpdateCalibration = { cal ->
                             saveCalibration(cal)
                             obdClient.updateCalibration(cal)
@@ -184,8 +229,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(BluetoothAutoLaunchReceiver.EXTRA_AUTO_LAUNCH_DEVICE)?.let { dev ->
+            Toast.makeText(this, "Auto-launched via $dev", Toast.LENGTH_SHORT).show()
+        }
+        if (hasBluetoothConnectPermission()) {
+            refreshPairedDevices()
+            gpsTracker.start()
+            obdClient.ensureReconnectingIfTargetSet()
+            if (obdClient.state.value.connectionState == ConnectionState.DISCONNECTED) {
+                autoConnectObdIfPaired()
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        canDrawOverlaysState.value = checkCanDrawOverlays()
+        autoLaunchEnabledState.value = AutoLaunchPreferences.isEnabled(this)
+        autoLaunchTriggersState.value = AutoLaunchPreferences.getTriggers(this)
         if (pendingInstallAfterPermission) {
             pendingInstallAfterPermission = false
             updateManager.retryInstallIfDownloaded {
@@ -255,6 +319,27 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
+    private fun checkCanDrawOverlays(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+    }
+
+    private fun openOverlayPermissionSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+            Toast.makeText(
+                this,
+                "Allow 'Display over other apps' for hands-free Bluetooth auto-launch",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Open App Settings → Display over other apps", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun requestRequiredPermissions() {
         val perms = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
@@ -263,6 +348,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
             perms.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED

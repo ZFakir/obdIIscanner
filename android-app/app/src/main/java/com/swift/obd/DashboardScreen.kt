@@ -104,6 +104,9 @@ fun DashboardScreen(
     tripCount: Int,
     pairedDevices: List<PairedBtDevice>,
     preferKmPerL: Boolean,
+    autoLaunchEnabled: Boolean,
+    autoLaunchTriggers: List<String>,
+    canDrawOverlays: Boolean,
     onOpenHistory: () -> Unit,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -114,11 +117,17 @@ fun DashboardScreen(
     onResetFuel: () -> Unit,
     onResetTrip: () -> Unit,
     onRefreshFuelPrice: () -> Unit,
+    onToggleAutoLaunch: (Boolean) -> Unit,
+    onToggleTriggerDevice: (String) -> Unit,
+    onAddCustomTrigger: (String) -> Unit,
+    onRemoveTrigger: (String) -> Unit,
+    onRequestOverlayPermission: () -> Unit,
     onUpdateCalibration: (RpmCalibration) -> Unit
 ) {
     var showDevicePicker by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showAutoLaunchDialog by remember { mutableStateOf(false) }
 
     val isLive = state.connectionState in setOf(
         ConnectionState.LIVE_OBD,
@@ -196,11 +205,18 @@ fun DashboardScreen(
         BluetoothPickerDialog(
             pairedDevices = pairedDevices,
             isLive = isLive || state.connectionState == ConnectionState.RECONNECTING || state.connectionState == ConnectionState.CONNECTING,
+            autoLaunchEnabled = autoLaunchEnabled,
+            autoLaunchCount = autoLaunchTriggers.size,
             onDismiss = { showDevicePicker = false },
             onRefresh = onRefreshDevices,
             onSelect = {
                 showDevicePicker = false
                 onConnectDevice(it)
+            },
+            onOpenAutoLaunch = {
+                showDevicePicker = false
+                onRefreshDevices()
+                showAutoLaunchDialog = true
             },
             onDisconnect = {
                 showDevicePicker = false
@@ -215,9 +231,17 @@ fun DashboardScreen(
             fuelPrice = fuelPrice,
             updateState = updateState,
             preferKmPerL = preferKmPerL,
+            autoLaunchEnabled = autoLaunchEnabled,
+            autoLaunchTriggers = autoLaunchTriggers,
+            canDrawOverlays = canDrawOverlays,
             onToggleEconomyUnit = onToggleEconomyUnit,
             onResetTrip = onResetTrip,
             onRefreshFuelPrice = onRefreshFuelPrice,
+            onOpenAutoLaunchDialog = {
+                showCalibrationDialog = false
+                onRefreshDevices()
+                showAutoLaunchDialog = true
+            },
             onOpenUpdateDialog = {
                 showCalibrationDialog = false
                 showUpdateDialog = true
@@ -228,6 +252,22 @@ fun DashboardScreen(
                 showCalibrationDialog = false
             },
             onDismiss = { showCalibrationDialog = false }
+        )
+    }
+
+    if (showAutoLaunchDialog) {
+        AutoLaunchDialog(
+            enabled = autoLaunchEnabled,
+            triggers = autoLaunchTriggers,
+            pairedDevices = pairedDevices,
+            canDrawOverlays = canDrawOverlays,
+            onToggleEnabled = onToggleAutoLaunch,
+            onToggleTrigger = onToggleTriggerDevice,
+            onAddCustomTrigger = onAddCustomTrigger,
+            onRemoveTrigger = onRemoveTrigger,
+            onRefreshDevices = onRefreshDevices,
+            onRequestOverlayPermission = onRequestOverlayPermission,
+            onDismiss = { showAutoLaunchDialog = false }
         )
     }
 
@@ -1475,9 +1515,12 @@ private fun CheckEngineIsoIcon(color: Color, modifier: Modifier = Modifier) {
 private fun BluetoothPickerDialog(
     pairedDevices: List<PairedBtDevice>,
     isLive: Boolean,
+    autoLaunchEnabled: Boolean,
+    autoLaunchCount: Int,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onSelect: (PairedBtDevice) -> Unit,
+    onOpenAutoLaunch: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     AlertDialog(
@@ -1561,6 +1604,19 @@ private fun BluetoothPickerDialog(
                         }
                     }
                 }
+                OutlinedButton(
+                    onClick = onOpenAutoLaunch,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = ChamferSmall
+                ) {
+                    Text(
+                        text = if (autoLaunchEnabled) "AUTO-LAUNCH TRIGGERS ($autoLaunchCount ON)" else "AUTO-LAUNCH TRIGGERS (OFF)",
+                        color = if (autoLaunchEnabled) PhosphorGreen else FrenchAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
                 if (isLive) {
                     OutlinedButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth(), shape = ChamferSmall) {
                         Text("STOP / DISCONNECT", color = AlertVermilion, fontFamily = FontFamily.Monospace)
@@ -1582,9 +1638,13 @@ private fun CalibrationDialog(
     fuelPrice: FuelPriceInfo,
     updateState: AppUpdateState,
     preferKmPerL: Boolean,
+    autoLaunchEnabled: Boolean,
+    autoLaunchTriggers: List<String>,
+    canDrawOverlays: Boolean,
     onToggleEconomyUnit: () -> Unit,
     onResetTrip: () -> Unit,
     onRefreshFuelPrice: () -> Unit,
+    onOpenAutoLaunchDialog: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onApplyCalibration: (RpmCalibration) -> Unit,
     onDismiss: () -> Unit
@@ -1812,6 +1872,47 @@ private fun CalibrationDialog(
                         .fillMaxWidth()
                         .clip(ChamferSmall)
                         .background(GlassRecess)
+                        .border(
+                            1.dp,
+                            if (autoLaunchEnabled && !canDrawOverlays) AmberDim else LcdHairline,
+                            ChamferSmall
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (autoLaunchEnabled) "AUTO-LAUNCH: ON" else "AUTO-LAUNCH: OFF",
+                            color = if (autoLaunchEnabled) PhosphorGreen else PhosphorDim,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        val summary = if (autoLaunchTriggers.isEmpty()) {
+                            "No Bluetooth trigger devices"
+                        } else {
+                            autoLaunchTriggers.joinToString(", ")
+                        }
+                        Text(
+                            text = if (autoLaunchEnabled && !canDrawOverlays) "$summary · Grant BG perm" else summary,
+                            color = if (autoLaunchEnabled && !canDrawOverlays) FrenchAmber else PhosphorDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenAutoLaunchDialog, shape = ChamferSmall) {
+                        Text("EDIT BT", color = FrenchAmber, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(GlassRecess)
                         .border(1.dp, LcdHairline, ChamferSmall)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1999,6 +2100,274 @@ private fun AppUpdateDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("CLOSE", color = PhosphorDim, fontFamily = FontFamily.Monospace)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AutoLaunchDialog(
+    enabled: Boolean,
+    triggers: List<String>,
+    pairedDevices: List<PairedBtDevice>,
+    canDrawOverlays: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleTrigger: (String) -> Unit,
+    onAddCustomTrigger: (String) -> Unit,
+    onRemoveTrigger: (String) -> Unit,
+    onRefreshDevices: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var customInput by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BinnacleChassis,
+        titleContentColor = PhosphorGreen,
+        textContentColor = PhosphorSoft,
+        shape = ChamferOuter,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "BT AUTO-LAUNCH",
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                IconButton(onClick = onRefreshDevices, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = FrenchAmber, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Master ON/OFF switch row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(GlassRecess)
+                        .border(1.dp, if (enabled) PhosphorGreen else LcdHairline, ChamferSmall)
+                        .clickable { onToggleEnabled(!enabled) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (enabled) "AUTO-LAUNCH ENABLED" else "AUTO-LAUNCH DISABLED",
+                            color = if (enabled) PhosphorGreen else PhosphorDim,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Opens Swift OBD when any trigger device connects",
+                            color = PhosphorDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Text(
+                        text = if (enabled) "[ON]" else "[OFF]",
+                        color = if (enabled) PhosphorGreen else AlertVermilion,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                // Android Background Activity Permission banner (Display Over Other Apps)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ChamferSmall)
+                        .background(if (canDrawOverlays) Color(0xFF0C180A) else Color(0xFF1A1408))
+                        .border(1.dp, if (canDrawOverlays) PhosphorDim else FrenchAmber, ChamferSmall)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (canDrawOverlays) "BG LAUNCH: READY" else "BG LAUNCH: PERMISSION NEEDED",
+                            color = if (canDrawOverlays) PhosphorGreen else FrenchAmber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = if (canDrawOverlays) {
+                                "Display-over-apps granted for hands-free open"
+                            } else {
+                                "Android requires 'Display over other apps' to open automatically in background"
+                            },
+                            color = PhosphorDim,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (!canDrawOverlays) {
+                        OutlinedButton(onClick = onRequestOverlayPermission, shape = ChamferSmall) {
+                            Text("GRANT", color = FrenchAmber, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+
+                // Active Triggers Section
+                Text(
+                    text = "ACTIVE TRIGGERS (${triggers.size})",
+                    color = FrenchAmber,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (triggers.isEmpty()) {
+                    Text(
+                        text = "None selected. Pick a paired device below or add a name.",
+                        color = PhosphorDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        triggers.forEach { trig ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ChamferSmall)
+                                    .background(Color(0xFF11200F))
+                                    .border(1.dp, PhosphorGreen, ChamferSmall)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = trig,
+                                    color = PhosphorGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "✕",
+                                    color = AlertVermilion,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .clickable { onRemoveTrigger(trig) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Paired Bluetooth Devices selector
+                Text(
+                    text = "PAIRED BLUETOOTH DEVICES",
+                    color = PhosphorSoft,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (pairedDevices.isEmpty()) {
+                    Text(
+                        text = "No paired devices found yet. Pair DEH-S4250BT in Android Bluetooth settings.",
+                        color = PhosphorDim,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        pairedDevices.forEach { dev ->
+                            val isSelected = triggers.any {
+                                it.equals(dev.name, ignoreCase = true) ||
+                                    it.equals(dev.address, ignoreCase = true)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ChamferSmall)
+                                    .background(if (isSelected) Color(0xFF122110) else GlassRecess)
+                                    .border(1.dp, if (isSelected) PhosphorGreen else LcdHairline, ChamferSmall)
+                                    .clickable { onToggleTrigger(dev.name) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dev.name,
+                                        color = if (isSelected) PhosphorGreen else PhosphorSoft,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dev.address,
+                                        color = PhosphorDim,
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                Text(
+                                    text = if (isSelected) "[✓]" else "[ ]",
+                                    color = if (isSelected) PhosphorGreen else PhosphorDim,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Add custom BT device name or MAC
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customInput,
+                        onValueChange = { customInput = it },
+                        label = { Text("Device name or MAC", fontFamily = FontFamily.Monospace, fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val trimmed = customInput.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onAddCustomTrigger(trimmed)
+                                customInput = ""
+                            }
+                        },
+                        shape = ChamferSmall,
+                        colors = ButtonDefaults.buttonColors(containerColor = PhosphorGreen)
+                    ) {
+                        Text("ADD", color = GlassRecess, fontWeight = FontWeight.Black, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("DONE", color = PhosphorGreen, fontFamily = FontFamily.Monospace)
             }
         }
     )

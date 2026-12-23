@@ -106,7 +106,8 @@ fun HistoryScreen(
     onToggleDatalog: (Boolean) -> Unit,
     onStartNewDatalog: () -> Unit,
     onShareDatalog: (File) -> Unit,
-    onDeleteDatalog: (File) -> Unit
+    onDeleteDatalog: (File) -> Unit,
+    onScanEcuBlocks: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(HistoryTab.TRIPS) }
     var searchQuery by remember { mutableStateOf("") }
@@ -221,18 +222,33 @@ fun HistoryScreen(
                         )
                     }
                 } else {
-                    OutlinedButton(
-                        onClick = onStartNewDatalog,
-                        shape = HistChamferSm,
-                        modifier = Modifier.height(30.dp).padding(end = 4.dp)
-                    ) {
-                        Text(
-                            text = "NEW CSV",
-                            color = HistGreen,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = onScanEcuBlocks,
+                            shape = HistChamferSm,
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(
+                                text = "SCAN ECU",
+                                color = HistAmber,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onStartNewDatalog,
+                            shape = HistChamferSm,
+                            modifier = Modifier.height(30.dp).padding(end = 4.dp)
+                        ) {
+                            Text(
+                                text = "NEW CSV",
+                                color = HistGreen,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }

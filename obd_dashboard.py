@@ -313,8 +313,11 @@ class TelemetryHub:
 
 
 def _parse_voltage(raw: str) -> float | None:
-    match = re.search(r"(\d+(?:\.\d+)?)", raw or "")
-    return float(match.group(1)) if match else None
+    match = re.search(r"(\d{1,2}\.\d{1,2})\s*V?", raw or "", re.IGNORECASE)
+    if not match:
+        return None
+    val = float(match.group(1))
+    return val if 6.0 <= val <= 18.5 else None
 
 
 def _parse_obd_pid_bytes(lines: list[str], mode_resp: str, pid: str) -> list[int] | None:

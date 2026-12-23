@@ -53,6 +53,16 @@ class ObdElmClient(
     @Volatile
     private var preferKwpFirst: Boolean = true // 2022 Swift 1.2 K12M default; skips 4.5s 0100 timeout on reconnect
 
+    @Volatile
+    private var pendingBlockScan: Boolean = false
+
+    fun requestEcuBlockScan(): Boolean {
+        val st = _state.value.connectionState
+        if (st != ConnectionState.LIVE_KWP2000) return false
+        pendingBlockScan = true
+        return true
+    }
+
     private var targetAdapter: BluetoothAdapter? = null
     private var targetDevice: BluetoothDevice? = null
 
@@ -363,25 +373,60 @@ class ObdElmClient(
         val supportsUdsEct = udsEctTest != null && udsEctTest.size >= 4 &&
             udsEctTest[0] == 0x62 && udsEctTest[1] == 0xF4 && udsEctTest[2] == 0x05
 
+        // Start session CSV BEFORE block probes & fast-command test so every diagnostic
+        // event lands inside this drive's CSV file instead of an anonymous header file.
+        diagLogger.startNewSession(
+            deviceName = devName,
+            protocol = if (supportsUdsRpm) "UDS-CAN 500k" else "KWP2000-CAN 500k",
+            vin = vin,
+            ecuSw = ecuSw,
+            calibration = calibration
+        )
+
+        // Probe baseline 2100 frame count while ATST28 (160ms) is still active so all 5 frames arrive!
+        val probeLines = sendLines(input, output, "2100", 1200L)
+        val baselineFrames = countPositiveRxFrames(probeLines, "7E8")
+
+        // One-time startup sweep of compact Suzuki KWP2000 21 xx blocks so CSV captures
+        // un-truncated true RPM, Coolant Temp, TPS & Speed blocks on Bosch ME17.9.61.
+        val blockScanSummary = mutableListOf<String>()
+        for (lid in listOf("01", "02", "03", "04", "05", "08", "30", "32", "33", "34", "35", "36", "3D", "40")) {
+            val bLines = sendLines(input, output, "21$lid", 450L)
+            val bPayload = parseIsoTpCan(bLines)
+            if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61) {
+                val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
+                blockScanSummary.add("21$lid(${bPayload.size - 2}B)")
+                diagLogger.logEvent(
+                    event = "BLOCK_PROBE",
+                    cmd = "21$lid",
+                    rawLines = bLines,
+                    note = "len=${bPayload.size - 2} hex=$hex"
+                )
+            }
+        }
+
         // Adaptive low-latency ATST tuning for 500kbps CAN:
-        // Try aggressive 40ms (0x0A) first; step down to 32ms (0x08) if clean, or relax on misses.
-        var atstLevel = 1 // 0=ATST08(32ms), 1=ATST0C(48ms), 2=ATST18(96ms), 3=ATST28(160ms)
-        val atstCmds = arrayOf("ATST08", "ATST0C", "ATST18", "ATST28")
+        // Start at ATST14 (80ms) for reliable multi-frame reception; tighten after clean streak.
+        var atstLevel = 1 // 0=ATST0C(48ms), 1=ATST14(80ms), 2=ATST20(128ms), 3=ATST28(160ms)
+        val atstCmds = arrayOf("ATST0C", "ATST14", "ATST20", "ATST28")
         sendCommand(input, output, atstCmds[atstLevel], 500L)
 
-        // Probe baseline 2100 frame count & verify "2100<N>" only if strictly complete (no truncation/misses)
-        val probeLines = sendLines(input, output, "2100", 800L)
-        val baselineFrames = countPositiveRxFrames(probeLines, "7E8")
+        // Test expected-frame-count suffix (e.g. "21005") so ELM327 returns '>' immediately on frame 5
         var livePollCmd = "2100"
         var fastCmdMisses = 0
         if (!supportsUdsRpm && baselineFrames in 4..9) {
             val candidate = "2100$baselineFrames"
-            val p1 = parseIsoTpCan(sendLines(input, output, candidate, 450L))
-            val p2 = parseIsoTpCan(sendLines(input, output, candidate, 450L))
+            val t1 = System.currentTimeMillis()
+            val p1 = parseIsoTpCan(sendLines(input, output, candidate, 600L))
+            val dt1 = (System.currentTimeMillis() - t1).toInt()
+            val p2 = parseIsoTpCan(sendLines(input, output, candidate, 600L))
             if (p1 != null && p1.size >= 30 && p1[0] == 0x61 && p1[1] == 0x00 &&
                 p2 != null && p2.size >= 30 && p2[0] == 0x61 && p2[1] == 0x00
             ) {
                 livePollCmd = candidate
+                diagLogger.logEvent("FAST_CMD_OK", cmd = candidate, rttMs = dt1, note = "frames=$baselineFrames")
+            } else {
+                diagLogger.logEvent("FAST_CMD_FALLBACK", cmd = candidate, rttMs = dt1, note = "p1=${p1?.size ?: 0} p2=${p2?.size ?: 0}")
             }
         }
 
@@ -393,21 +438,49 @@ class ObdElmClient(
         var consecutiveMisses = 0
         lastSampleMs = System.currentTimeMillis()
 
-        diagLogger.startNewSession(
-            deviceName = devName,
-            protocol = if (supportsUdsRpm) "UDS-CAN 500k" else "KWP2000-CAN 500k",
-            vin = vin,
-            ecuSw = ecuSw,
-            calibration = calibration
-        )
         diagLogger.logEvent(
             event = "INIT",
             cmd = livePollCmd,
             rawLines = probeLines,
-            note = "udsRpm=$supportsUdsRpm udsEct=$supportsUdsEct baseFrames=$baselineFrames atst=${atstCmds[atstLevel]}"
+            note = "udsRpm=$supportsUdsRpm udsEct=$supportsUdsEct baseFrames=$baselineFrames atst=${atstCmds[atstLevel]} blocks=${blockScanSummary.joinToString(",")}"
         )
 
         while (workerJob?.isActive == true && autoReconnectEnabled) {
+            if (pendingBlockScan) {
+                pendingBlockScan = false
+                sendCommand(input, output, "ATST20", 450L)
+                val scanLids = listOf(
+                    "01", "02", "03", "04", "05", "06", "07", "08",
+                    "10", "20", "30", "31", "32", "33", "34", "35",
+                    "36", "37", "38", "39", "3A", "3B", "3C", "3D", "3E", "3F", "40"
+                )
+                val found = mutableListOf<String>()
+                for (lid in scanLids) {
+                    if (workerJob?.isActive != true) break
+                    val t0 = System.currentTimeMillis()
+                    val bLines = sendLines(input, output, "21$lid", 450L)
+                    val dt = (System.currentTimeMillis() - t0).toInt()
+                    val bPayload = parseIsoTpCan(bLines)
+                    if (bPayload != null && bPayload.size >= 2 && bPayload[0] == 0x61) {
+                        val hex = bPayload.drop(2).joinToString(" ") { "%02X".format(it) }
+                        found.add("21$lid(${bPayload.size - 2}B)")
+                        diagLogger.logEvent(
+                            event = "BLOCK_SCAN",
+                            cmd = "21$lid",
+                            rttMs = dt,
+                            rawLines = bLines,
+                            note = "len=${bPayload.size - 2} hex=$hex"
+                        )
+                    }
+                }
+                sendCommand(input, output, atstCmds[atstLevel], 450L)
+                diagLogger.logEvent("BLOCK_SCAN_DONE", note = "found=${found.joinToString(",")}")
+                diagLogger.flushNow()
+                lastGoodFrameMs = System.currentTimeMillis()
+                lastSampleMs = lastGoodFrameMs
+                continue
+            }
+
             val cycleStart = System.currentTimeMillis()
             if (cycleStart - lastVoltMs >= 10_000L) {
                 parseVoltage(sendCommand(input, output, "ATRV", 350L))?.let { voltage = it }
@@ -425,7 +498,7 @@ class ObdElmClient(
 
             // Path A: Single-frame UDS 22 F4 0C (ultra-low latency ~18-25ms, zero multi-frame drops)
             if (supportsUdsRpm) {
-                val udsLines = sendLines(input, output, "22F40C1", 350L, allowRepeatShortcut = true)
+                val udsLines = sendLines(input, output, "22F40C1", 350L)
                 val udsPayload = parseIsoTpCan(udsLines)
                 val now = System.currentTimeMillis()
                 val rttMs = (now - pollStart).toInt().coerceAtLeast(1)
@@ -495,8 +568,8 @@ class ObdElmClient(
                 }
             }
 
-            // Path B: KWP2000 21 00 multi-frame stream (with glitch guard, adaptive ATST & repeat shortcut)
-            val lines = sendLines(input, output, livePollCmd, 500L, allowRepeatShortcut = true)
+            // Path B: KWP2000 21 00 multi-frame stream (always send full command; never bare \r!)
+            val lines = sendLines(input, output, livePollCmd, 550L)
             val payload = parseIsoTpCan(lines)
             val now = System.currentTimeMillis()
             val rttMs = (now - pollStart).toInt().coerceAtLeast(1)
@@ -996,7 +1069,8 @@ class ObdElmClient(
         }
 
         val trimmed = cmd.trim()
-        val wireCmd = if (allowRepeatShortcut && lastElmCmdSent == trimmed) "\r" else "$trimmed\r"
+        // Never use bare "\r" repeat shortcut: budget ELM327 v1.5 clones ignore it and stall for timeoutMs!
+        val wireCmd = "$trimmed\r"
         lastElmCmdSent = trimmed
         output.write(wireCmd.toByteArray(Charsets.US_ASCII))
         output.flush()
@@ -1119,8 +1193,11 @@ class ObdElmClient(
     }
 
     private fun parseVoltage(raw: String): Double? {
-        val m = Regex("(\\d+(?:\\.\\d+)?)").find(raw)
-        return m?.groupValues?.get(1)?.toDoubleOrNull()
+        // Require a decimal value (e.g. "13.7V") in realistic automotive range so "7E8" CAN headers
+        // never get misparsed as "7.00V"!
+        val m = Regex("(\\d{1,2}\\.\\d{1,2})\\s*V?", RegexOption.IGNORE_CASE).find(raw)
+        val v = m?.groupValues?.get(1)?.toDoubleOrNull() ?: return null
+        return if (v in 6.0..18.5) v else null
     }
 
     private fun closeSocketQuietly() {
